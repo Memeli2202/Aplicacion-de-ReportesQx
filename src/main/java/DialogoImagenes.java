@@ -124,7 +124,11 @@ public class DialogoImagenes extends JDialog {
 
                     @Override
                     protected Void doInBackground() {
+                        int total = archivosSeleccionados.length;
+                        int leidas = 0;
                         for (File selectedFile : archivosSeleccionados) {
+                            leidas++;
+                            DialogoProgreso.avanzar(leidas - 1, total, "Imagen " + leidas + " de " + total);
                             try {
                                 BufferedImage image = ImageIO.read(selectedFile);
                                 if (image == null) {
@@ -141,6 +145,7 @@ public class DialogoImagenes extends JDialog {
                                 JOptionPane.showMessageDialog(contentPane, ex.getMessage(), "Error loading:" + selectedFile.getName(), JOptionPane.ERROR_MESSAGE);
                             }
                         }
+                        DialogoProgreso.avanzar(total, total, "Listo");
                         return null;
                     }
 

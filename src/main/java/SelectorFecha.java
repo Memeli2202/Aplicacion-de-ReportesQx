@@ -1,3 +1,5 @@
+import com.formdev.flatlaf.FlatLaf;
+
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
@@ -23,6 +25,8 @@ public class SelectorFecha {
 
     private static final DateTimeFormatter FORMATO = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final Locale ESPANOL = new Locale("es");
+    //clinic teal, same as the app's main buttons
+    private static final Color COLOR_MARCA = new Color(0x00ACC1);
 
     /**
      * Call once per field, usually right after the form is set up - makes
@@ -49,9 +53,12 @@ public class SelectorFecha {
         LocalDate hoy = LocalDate.now();
         LocalDate preseleccionada = inicial != null ? inicial : hoy;
         YearMonth[] mesActual = {YearMonth.from(preseleccionada)};
+        boolean usaFlatLaf = UIManager.getLookAndFeel() instanceof FlatLaf;
 
         JPanel panel = new JPanel(new BorderLayout(4, 4));
-        panel.setBorder(BorderFactory.createLineBorder(Color.GRAY));
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(Color.GRAY),
+                BorderFactory.createEmptyBorder(4, 4, 4, 4)));
         panel.setBackground(Color.WHITE);
 
         JLabel etiquetaMes = new JLabel("", SwingConstants.CENTER);
@@ -62,6 +69,7 @@ public class SelectorFecha {
         siguiente.setMargin(new Insets(2, 6, 2, 6));
 
         JPanel cabecera = new JPanel(new BorderLayout());
+        cabecera.setOpaque(false); //let the popup's white show through
         cabecera.add(anterior, BorderLayout.WEST);
         cabecera.add(etiquetaMes, BorderLayout.CENTER);
         cabecera.add(siguiente, BorderLayout.EAST);
@@ -97,20 +105,32 @@ public class SelectorFecha {
                 JButton boton = new JButton(String.valueOf(dia));
                 boton.setMargin(new Insets(2, 2, 2, 2));
                 boton.setFocusPainted(false);
+                //FlatLaf gives buttons a 72px minimum width, which would make the
+                //month grid huge - day buttons only need to fit their number
+                boton.putClientProperty("JComponent.minimumWidth", 0);
 
                 //preselect: the date already in the field, or today if the field is empty.
-                //(filled background drawn explicitly so it also shows on look-and-feels
-                //that ignore a plain setBackground on buttons)
                 LocalDate fechaDelBoton = mesActual[0].atDay(dia);
                 if (fechaDelBoton.equals(preseleccionada)) {
-                    boton.setContentAreaFilled(false);
-                    boton.setOpaque(true);
-                    boton.setBackground(new Color(0x2F6FDE));
+                    boton.setBackground(COLOR_MARCA);
                     boton.setForeground(Color.WHITE);
                     boton.setFont(boton.getFont().deriveFont(Font.BOLD));
+                    if (!usaFlatLaf) {
+                        //look-and-feels like macOS Aqua ignore a plain setBackground on
+                        //buttons, so fill it explicitly there. FlatLaf must NOT get this:
+                        //with the content area off it paints no background at all
+                        boton.setContentAreaFilled(false);
+                        boton.setOpaque(true);
+                    }
                 } else if (fechaDelBoton.equals(hoy)) {
                     //today stays marked even when another date is the selected one
-                    boton.setBorder(BorderFactory.createLineBorder(new Color(0x2F6FDE), 2));
+                    if (usaFlatLaf) {
+                        //keeps FlatLaf's rounded border, just in teal
+                        boton.putClientProperty("FlatLaf.style",
+                                "borderColor: #00ACC1; focusedBorderColor: #00ACC1; hoverBorderColor: #00ACC1; borderWidth: 2");
+                    } else {
+                        boton.setBorder(BorderFactory.createLineBorder(COLOR_MARCA, 2));
+                    }
                     boton.setFont(boton.getFont().deriveFont(Font.BOLD));
                 }
                 boton.addActionListener(e -> {

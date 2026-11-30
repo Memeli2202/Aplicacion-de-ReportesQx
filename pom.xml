@@ -39,6 +39,11 @@
             <artifactId>jackson-databind</artifactId>
             <version>2.22.0</version>
         </dependency>
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf</artifactId>
+            <version>3.8</version>
+        </dependency>
     </dependencies>
 
     <build>
@@ -63,10 +68,26 @@
                                         <exclude>META-INF/*.RSA</exclude>
                                     </excludes>
                                 </filter>
+                                <!-- FlatLaf's macOS/Linux native libraries aren't signed with our
+                                     Developer ID (notarization can reject them inside the jar) and
+                                     the app doesn't use them. The Windows ones stay. -->
+                                <filter>
+                                    <artifact>com.formdev:flatlaf</artifact>
+                                    <excludes>
+                                        <exclude>com/formdev/flatlaf/natives/*macos*</exclude>
+                                        <exclude>com/formdev/flatlaf/natives/*linux*</exclude>
+                                    </excludes>
+                                </filter>
                             </filters>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
                                     <mainClass>Main</mainClass>
+                                    <manifestEntries>
+                                        <!-- FlatLaf ships Java 9+ classes that only load with this -->
+                                        <Multi-Release>true</Multi-Release>
+                                        <!-- no Java 25 warning when FlatLaf loads its Windows DLL -->
+                                        <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
+                                    </manifestEntries>
                                 </transformer>
                             </transformers>
                         </configuration>

@@ -5,12 +5,20 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import javax.swing.*;
 import java.awt.*;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Properties;
+import java.util.Set;
 
 /**
  * Corrección de cédulas mal escritas.
@@ -28,6 +36,12 @@ import java.util.List;
  * El formato y la limpieza del documento salen de Documento; las llamadas
  * pasan por SupabaseReportesClient.enviarConReintento (renueva el token).
  *
+ * Frecuencia: si el doctor pospone ("Recordar más tarde", "Omitir este" o
+ * cierra la ventana), el aviso no vuelve a salir hasta pasados
+ * DIAS_ENTRE_RECORDATORIOS días, salvo que aparezca un paciente nuevo en la
+ * lista. La fecha se guarda por usuario en
+ * ~/.doctorhelper/recordatorio_cedulas.properties (solo en esta computadora).
+ *
  * Uso (en ReportBuilder, después de setVisible(true)):
  *     CorreccionDocumentos.revisarAlIniciar(this, sesion);
  */
@@ -37,6 +51,15 @@ public class CorreccionDocumentos {
     private static final String SUPABASE_PUBLISHABLE_KEY = "sb_publishable_cPrGduWF7C8Et4WOyCsJRA_4Cy2AtYt";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** Días que el aviso queda en silencio después de posponerlo. Cambiar aquí para ajustar. */
+    private static final int DIAS_ENTRE_RECORDATORIOS = 7;
+
+    private static final Path ARCHIVO_RECORDATORIO =
+            Path.of(System.getProperty("user.home"), ".doctorhelper", "recordatorio_cedulas.properties");
+
+    /** Lo que hizo el doctor con un paciente. */
+    private enum Respuesta { GUARDADO, OMITIDO, POSPUESTO }
 
     /** Paciente cuyo documento parece una cédula mal escrita. */
     public record PacientePorRevisar(String id, String nombre, String documento, int reportes) {}
@@ -69,7 +92,9 @@ public class CorreccionDocumentos {
                     System.err.println("No se pudo consultar pacientes por revisar: " + ex.getMessage());
                     return;
                 }
-                if (!pacientes.isEmpty()) {
+                if (pacientes.isEmpty()) {
+                    olvidarRecordatorio(sesion.userId);
+                } else if (tocaMostrar(sesion.userId, pacientes)) {
                     mostrarAviso(padre, sesion, pacientes);
                 }
             }
@@ -94,18 +119,31 @@ public class CorreccionDocumentos {
                 + "\nimprime \"Pasaporte\" en lugar de \"Cédula\"."
                 + "\n\n¿Desea revisarlos ahora?";
 
-        Object[] opciones = {"Revisar ahora", "Recordar más tarde"};
+        Object[] opciones = {"Revisar ahora", "Recordar en " + DIAS_ENTRE_RECORDATORIOS + " días"};
         int eleccion = JOptionPane.showOptionDialog(padre, mensaje, "Documentos por revisar",
                 JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE, null, opciones, opciones[0]);
         if (eleccion != 0) {
+            posponer(sesion.userId, pacientes);
             return;
         }
 
+        //los que queden sin corregir (omitidos o pospuestos) esperan al próximo recordatorio
+        List<PacientePorRevisar> pendientes = new ArrayList<>();
         for (int i = 0; i < pacientes.size(); i++) {
-            boolean continuar = revisarPaciente(padre, sesion, pacientes.get(i), i + 1, pacientes.size());
-            if (!continuar) {
-                return;
+            Respuesta r = revisarPaciente(padre, sesion, pacientes.get(i), i + 1, pacientes.size());
+            if (r == Respuesta.POSPUESTO) {
+                pendientes.addAll(pacientes.subList(i, pacientes.size()));
+                break;
             }
+            if (r == Respuesta.OMITIDO) {
+                pendientes.add(pacientes.get(i));
+            }
+        }
+
+        if (pendientes.isEmpty()) {
+            olvidarRecordatorio(sesion.userId);
+        } else {
+            posponer(sesion.userId, pendientes);
         }
     }
 
@@ -113,10 +151,10 @@ public class CorreccionDocumentos {
      * Muestra el formulario de un paciente hasta que se guarde, se omita o se
      * pospongan los demás.
      *
-     * @return false si el doctor eligió "Recordar más tarde" (no seguir con los demás)
+     * @return GUARDADO, OMITIDO (seguir con el siguiente) o POSPUESTO (no seguir con los demás)
      */
-    private static boolean revisarPaciente(Component padre, SesionSupabase sesion, PacientePorRevisar p,
-                                           int numero, int total) {
+    private static Respuesta revisarPaciente(Component padre, SesionSupabase sesion, PacientePorRevisar p,
+                                             int numero, int total) {
         JRadioButton opcionCedula = new JRadioButton("Cédula", true);
         JRadioButton opcionPasaporte = new JRadioButton("Pasaporte");
         ButtonGroup grupo = new ButtonGroup();
@@ -163,14 +201,14 @@ public class CorreccionDocumentos {
         c.gridy = 4;
         panel.add(ayuda, c);
 
-        Object[] opciones = {"Guardar", "Omitir este", "Recordar más tarde"};
+        Object[] opciones = {"Guardar", "Omitir este", "Recordar en " + DIAS_ENTRE_RECORDATORIOS + " días"};
         String titulo = "Corregir documento (" + numero + " de " + total + ")";
 
         while (true) {
             int eleccion = JOptionPane.showOptionDialog(padre, panel, titulo,
                     JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, opciones, opciones[0]);
-            if (eleccion == 1) return true;            // omitir este, seguir con el siguiente
-            if (eleccion != 0) return false;           // recordar más tarde o cerrar la ventana
+            if (eleccion == 1) return Respuesta.OMITIDO;    // omitir este, seguir con el siguiente
+            if (eleccion != 0) return Respuesta.POSPUESTO;  // recordar después o cerrar la ventana
 
             boolean esCedula = opcionCedula.isSelected();
             String tipo = esCedula ? Documento.CEDULA : Documento.PASAPORTE;
@@ -222,7 +260,7 @@ public class CorreccionDocumentos {
                         ? "Los reportes de " + p.nombre() + " se unieron a la ficha existente."
                         : "Documento de " + p.nombre() + " actualizado en la ficha y en sus reportes.";
                 JOptionPane.showMessageDialog(padre, hecho, "Guardado", JOptionPane.INFORMATION_MESSAGE);
-                return true;
+                return Respuesta.GUARDADO;
             } catch (Exception ex) {
                 JOptionPane.showMessageDialog(padre, "No se pudo guardar:\n" + ex.getMessage(),
                         "Error", JOptionPane.ERROR_MESSAGE);
@@ -241,6 +279,78 @@ public class CorreccionDocumentos {
         }
         return "Se guardará como " + formatearCedula(digitos)
                 + (cedulaConDigitoValido(digitos) ? "" : "  (dígito verificador no coincide)");
+    }
+
+    // ------------------------------------------------------------------
+    // Frecuencia del recordatorio (guardada en esta computadora, por usuario)
+    // ------------------------------------------------------------------
+
+    /**
+     * true si hay que mostrar el aviso: nunca se pospuso, ya pasaron los días
+     * de espera, o hay algún paciente que no estaba en la lista pospuesta.
+     */
+    static boolean tocaMostrar(String userId, List<PacientePorRevisar> pacientes) {
+        Properties props = leerRecordatorios();
+        String fecha = props.getProperty(userId + ".fecha");
+        if (fecha == null) {
+            return true;
+        }
+        try {
+            if (!LocalDate.now().isBefore(LocalDate.parse(fecha).plusDays(DIAS_ENTRE_RECORDATORIOS))) {
+                return true;
+            }
+        } catch (Exception ex) {
+            return true; //fecha ilegible: mejor mostrar
+        }
+        Set<String> pospuestos = Set.of(props.getProperty(userId + ".pacientes", "").split(","));
+        for (PacientePorRevisar p : pacientes) {
+            if (!pospuestos.contains(p.id())) {
+                return true; //paciente nuevo en la lista
+            }
+        }
+        return false;
+    }
+
+    private static void posponer(String userId, List<PacientePorRevisar> pacientes) {
+        Set<String> ids = new HashSet<>();
+        for (PacientePorRevisar p : pacientes) {
+            ids.add(p.id());
+        }
+        Properties props = leerRecordatorios();
+        props.setProperty(userId + ".fecha", LocalDate.now().toString());
+        props.setProperty(userId + ".pacientes", String.join(",", ids));
+        guardarRecordatorios(props);
+    }
+
+    private static void olvidarRecordatorio(String userId) {
+        Properties props = leerRecordatorios();
+        if (props.remove(userId + ".fecha") != null | props.remove(userId + ".pacientes") != null) {
+            guardarRecordatorios(props);
+        }
+    }
+
+    private static Properties leerRecordatorios() {
+        Properties props = new Properties();
+        if (Files.exists(ARCHIVO_RECORDATORIO)) {
+            try (InputStream in = Files.newInputStream(ARCHIVO_RECORDATORIO)) {
+                props.load(in);
+            } catch (IOException ex) {
+                System.err.println("No se pudo leer " + ARCHIVO_RECORDATORIO + ": " + ex.getMessage());
+            }
+        }
+        return props;
+    }
+
+    private static void guardarRecordatorios(Properties props) {
+        try {
+            Files.createDirectories(ARCHIVO_RECORDATORIO.getParent());
+            try (OutputStream out = Files.newOutputStream(ARCHIVO_RECORDATORIO)) {
+                props.store(out, "Doctor Helper - recordatorio de cedulas por corregir");
+            }
+        } catch (IOException ex) {
+            //si no se puede guardar, el aviso simplemente vuelve a salir en el próximo inicio
+            System.err.println("No se pudo guardar " + ARCHIVO_RECORDATORIO + ": " + ex.getMessage());
+        }
     }
 
     // ------------------------------------------------------------------

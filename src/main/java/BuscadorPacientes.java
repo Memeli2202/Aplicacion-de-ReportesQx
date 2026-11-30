@@ -18,7 +18,7 @@ public class BuscadorPacientes {
     private final SesionSupabase sesion;
     private final JTextField campoNombre;
     private final JTextField campoDocumento;
-    private final Consumer<PacientesClient.Paciente> alElegir;
+    private final Consumer<Paciente> alElegir;
     private final Runnable alEditarDocumento;
 
     private final JPopupMenu popup = new JPopupMenu();
@@ -34,7 +34,7 @@ public class BuscadorPacientes {
      *                          drops the link and it is resolved again from the new document
      */
     public BuscadorPacientes(SesionSupabase sesion, JTextField campoNombre, JTextField campoDocumento,
-                             Consumer<PacientesClient.Paciente> alElegir, Runnable alEditarDocumento) {
+                             Consumer<Paciente> alElegir, Runnable alEditarDocumento) {
         this.sesion = sesion;
         this.campoNombre = campoNombre;
         this.campoDocumento = campoDocumento;
@@ -99,9 +99,9 @@ public class BuscadorPacientes {
         }
 
         int miSecuencia = ++secuencia;
-        new SwingWorker<List<PacientesClient.Paciente>, Void>() {
+        new SwingWorker<List<Paciente>, Void>() {
             @Override
-            protected List<PacientesClient.Paciente> doInBackground() throws Exception {
+            protected List<Paciente> doInBackground() throws Exception {
                 return PacientesClient.buscar(sesion, texto);
             }
 
@@ -119,13 +119,13 @@ public class BuscadorPacientes {
         }.execute();
     }
 
-    private void mostrar(JTextField campo, List<PacientesClient.Paciente> pacientes) {
+    private void mostrar(JTextField campo, List<Paciente> pacientes) {
         popup.setVisible(false);
         popup.removeAll();
         if (pacientes.isEmpty() || !campo.isShowing()) {
             return;
         }
-        for (PacientesClient.Paciente p : pacientes) {
+        for (Paciente p : pacientes) {
             JMenuItem item = new JMenuItem(p.toString());
             item.addActionListener(e -> elegir(p));
             popup.add(item);
@@ -133,7 +133,7 @@ public class BuscadorPacientes {
         popup.show(campo, 0, campo.getHeight());
     }
 
-    private void elegir(PacientesClient.Paciente paciente) {
+    private void elegir(Paciente paciente) {
         sinBusqueda(() -> {
             alElegir.accept(paciente); //first: the form switches to this patient's document type
             campoNombre.setText(paciente.nombre);

@@ -16,6 +16,8 @@ import java.util.List;
  * (pacientes.id) and every report points to its patient through
  * reportes.paciente_id. A patient is identified by its "documento" - a
  * cedula OR a passport number, both typed in the same form field.
+ *
+ * El modelo del paciente está en Paciente.java; aquí solo van las consultas.
  */
 public class PacientesClient {
 
@@ -23,25 +25,6 @@ public class PacientesClient {
     private static final String SUPABASE_PUBLISHABLE_KEY = "sb_publishable_cPrGduWF7C8Et4WOyCsJRA_4Cy2AtYt";
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String COLUMNAS = "select=id,nombre,documento,tipo_documento";
-
-    public static class Paciente {
-        public final String id;
-        public final String nombre;
-        public final String documento; //stored form (no dashes), never null, "" when the patient has no document
-        public final String tipoDocumento; //"cedula" or "pasaporte"
-
-        public Paciente(String id, String nombre, String documento, String tipoDocumento) {
-            this.id = id;
-            this.nombre = nombre;
-            this.documento = documento == null ? "" : documento;
-            this.tipoDocumento = Documento.normalizarTipo(tipoDocumento);
-        }
-
-        @Override
-        public String toString() {
-            return documento.isEmpty() ? nombre : nombre + "  -  " + Documento.paraMostrar(tipoDocumento, documento);
-        }
-    }
 
     /**
      * Same normalization the database uses for documento_norm: only letters
@@ -72,15 +55,28 @@ public class PacientesClient {
     }
 
     /**
-     * Makes sure the report has a patient and returns that patient's UID.
+     * El paciente con ese UID, o null si no existe (o RLS no lo deja ver).
+     */
+    public static Paciente obtener(SesionSupabase sesion, String id) throws IOException, InterruptedException {
+        if (id == null || id.isBlank()) {
+            return null;
+        }
+        List<Paciente> encontrados = consultar(sesion, "id=eq." + codificar(id) + "&limit=1");
+        return encontrados.isEmpty() ? null : encontrados.get(0);
+    }
+
+    /**
+     * Makes sure the report has a patient and returns that patient.
+     * Solo usa los datos copiados en el reporte (nombre, documento, tipo) para
+     * buscar o crear la ficha; nunca cambia la ficha de un paciente existente.
      * - already linked (picked from the search box, or loaded from the cloud) -> kept as is
      * - has a document -> the existing patient with that document, or a new one
      * - no document -> an existing document-less patient with the same name, or a new one
      * - no document and no name -> null (nothing to identify a patient by)
      */
-    public static String asegurarPaciente(SesionSupabase sesion, Reporte reporte) throws IOException, InterruptedException {
-        if (reporte.getPacienteId() != null && !reporte.getPacienteId().isBlank()) {
-            return reporte.getPacienteId();
+    public static Paciente asegurarPaciente(SesionSupabase sesion, Reporte reporte) throws IOException, InterruptedException {
+        if (reporte.getPaciente() != null) {
+            return reporte.getPaciente();
         }
 
         String nombre = reporte.getNombre() == null ? "" : reporte.getNombre().trim();
@@ -94,25 +90,25 @@ public class PacientesClient {
             }
             for (Paciente p : consultar(sesion, "documento_norm=is.null&nombre=ilike." + codificar(nombre.replaceAll("[*,()\"\\\\%]", "")) + "&limit=20")) {
                 if (p.nombre.trim().equalsIgnoreCase(nombre)) {
-                    return p.id;
+                    return p;
                 }
             }
-            return crear(sesion, nombre, null, tipo).id;
+            return crear(sesion, nombre, null, tipo);
         }
 
         List<Paciente> existentes = consultar(sesion, "documento_norm=eq." + norm + "&limit=1");
         if (!existentes.isEmpty()) {
-            return existentes.get(0).id;
+            return existentes.get(0);
         }
 
         try {
-            return crear(sesion, nombre.isEmpty() ? "(sin nombre)" : nombre, documento, tipo).id;
+            return crear(sesion, nombre.isEmpty() ? "(sin nombre)" : nombre, documento, tipo);
         } catch (IOException e) {
             //another doctor may have created the same patient a moment ago (the unique
             //index on documento_norm rejects the duplicate) - use theirs instead
             existentes = consultar(sesion, "documento_norm=eq." + norm + "&limit=1");
             if (!existentes.isEmpty()) {
-                return existentes.get(0).id;
+                return existentes.get(0);
             }
             throw e;
         }

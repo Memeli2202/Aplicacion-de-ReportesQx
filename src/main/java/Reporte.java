@@ -1,7 +1,7 @@
 public class Reporte {
 
     private String id;
-    private String pacienteId;
+    private Paciente paciente; //ficha a la que pertenece; null hasta que se guarda o se elige en la búsqueda
     private String tipoDocumento;
     private String doctorId; //null = defaults to whoever saves it; set explicitly when an admin assigns/reassigns a report
     private String fecha;
@@ -53,9 +53,14 @@ public class Reporte {
     }
     public void setId(String id) {this.id = id;}
 
-    //UID of the patient this report belongs to (pacientes.id); null until the report is first saved
-    public String getPacienteId() {return pacienteId;}
-    public void setPacienteId(String pacienteId) {this.pacienteId = pacienteId;}
+    //The patient this report belongs to; null = not linked yet (resolved from the document on save).
+    //Name/document/age/ARS below are this report's own copy (what gets printed); they are
+    //NOT read from the patient, so correcting the patient never changes a printed report.
+    public Paciente getPaciente() {return paciente;}
+    public void setPaciente(Paciente paciente) {this.paciente = paciente;}
+
+    //UID of the linked patient (pacientes.id), or null
+    public String getPacienteId() {return paciente == null ? null : paciente.id;}
 
     //"cedula" or "pasaporte" - decides how the document is typed, printed and labeled
     public String getTipoDocumento() {return Documento.normalizarTipo(tipoDocumento);}

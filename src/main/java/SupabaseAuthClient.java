@@ -58,11 +58,11 @@ public class SupabaseAuthClient {
     }
 
     /**
-     * Registers a new doctor account. Role always starts as 'doctor' - that's
-     * enforced by the database trigger, not by anything client-side, so this
-     * can't be bypassed by editing the app. Returns null if Supabase requires
-     * email confirmation before the account can log in (check your project's
-     * Auth settings if you'd rather skip that for an internal clinic tool).
+     * Registers a new account. Since cerrar_acceso_pacientes.sql every new
+     * account starts as 'pendiente' (no access) until an admin gives it a
+     * role - that's enforced by a database trigger, not by anything
+     * client-side, so this can't be bypassed by editing the app. Returns null
+     * if Supabase requires email confirmation before the account can log in.
      */
     public static SesionSupabase registrarse(String email, String password, String nombre) throws IOException, InterruptedException {
         String cuerpo = MAPPER.writeValueAsString(Map.of(
@@ -88,7 +88,7 @@ public class SupabaseAuthClient {
         if (json.has("access_token") && !json.get("access_token").isNull()) {
             SesionSupabase sesion = construirSesion(json);
             sesion.nombre = nombre;
-            sesion.rol = "doctor";
+            sesion.rol = "pendiente";
             guardarSesion(sesion);
             return sesion;
         }
@@ -117,6 +117,24 @@ public class SupabaseAuthClient {
         } catch (Exception ex) {
             return null;
         }
+    }
+
+    /**
+     * Whether this account can use the desktop app. Secretaries use the phone
+     * app, and a 'pendiente' account has no access until an admin approves
+     * it. If the role couldn't be read (null), the app opens anyway: the
+     * database rules still decide what it can see.
+     */
+    public static boolean puedeUsarEscritorio(SesionSupabase sesion) {
+        return !"secretaria".equals(sesion.rol) && !"pendiente".equals(sesion.rol);
+    }
+
+    /** The message shown when puedeUsarEscritorio() is false. */
+    public static String mensajeSinAcceso(SesionSupabase sesion) {
+        if ("secretaria".equals(sesion.rol)) {
+            return "Esta cuenta es de secretaria.\nUse la app móvil Doctor Helper para subir documentos de pacientes.";
+        }
+        return "Su cuenta todavía no tiene acceso.\nPídale a la administradora que la apruebe y vuelva a iniciar sesión.";
     }
 
     public static void cerrarSesion() {

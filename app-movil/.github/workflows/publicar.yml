@@ -1,0 +1,28 @@
+# Al crear una etiqueta v* (p. ej. v0.1.0), EAS construye la app para Android
+# e iOS y la envía a Google Play (prueba interna) y a TestFlight.
+#
+# Requiere el secreto EXPO_TOKEN en GitHub (Settings > Secrets > Actions) y
+# haber configurado una vez las credenciales con "npx eas-cli credentials"
+# y "npx eas-cli submit" (ver README).
+name: Publicar
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: npm ci
+      - run: eas build --platform all --profile production --non-interactive --auto-submit

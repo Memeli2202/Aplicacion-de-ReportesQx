@@ -56,16 +56,51 @@ public class ReportBuilder extends JFrame {
     private JComboBox<SupabaseReportesClient.DoctorInfo> comboAsignarDoctor;
     private List<SupabaseReportesClient.DoctorInfo> listaDoctores;
     private boolean cargadoDesdeBorrador = false;
-    private ActivosAppClient.Activos activosCache;
+    //marca (logo, sello, marca de agua, encabezado, firma) por doctor_id, para no
+    //descargarla otra vez en cada vista previa; se usa desde los SwingWorker
+    private final Map<String, ActivosAppClient.MarcaDoctor> marcasCache = new HashMap<>();
+    //admin-only: con qué membrete imprimir. El primer elemento (MEMBRETE_DEL_ASIGNADO)
+    //significa "el del doctor asignado"; los demás son ActivosAppClient.OpcionMarca
+    private JComboBox<Object> comboMembrete;
+    private static final String MEMBRETE_DEL_ASIGNADO = "Del doctor asignado";
     private BuscadorPacientes buscadorPacientes;
     private JComboBox<String> comboTipoDocumento;
     private boolean ajustandoTipoDocumento = false;
 
-    private ActivosAppClient.Activos obtenerActivos() throws IOException, InterruptedException {
-        if (activosCache == null || activosCache.logo == null || activosCache.sello == null || activosCache.marcaAgua == null) {
-            activosCache = ActivosAppClient.cargarActivos(sesion);
+    /**
+     * The branding for the given doctor, from the cache when it's complete.
+     * A cached entry whose images failed to download is fetched again.
+     */
+    private ActivosAppClient.MarcaDoctor obtenerMarca(String doctorId) throws IOException, InterruptedException {
+        synchronized (marcasCache) {
+            ActivosAppClient.MarcaDoctor marca = marcasCache.get(doctorId);
+            if (marca == null || marca.incompleta) {
+                marca = ActivosAppClient.cargarMarca(sesion, doctorId);
+                marcasCache.put(doctorId, marca);
+            }
+            return marca;
         }
-        return activosCache;
+    }
+
+    /**
+     * Whose branding the PDF uses: the one an admin picked in "Membrete", or
+     * else the report's own doctor (doctor_id), never simply whoever is logged
+     * in. Call on the EDT, after actualizarDoctorAsignado().
+     */
+    private String doctorDeLaMarca() {
+        if (comboMembrete != null && comboMembrete.getSelectedItem() instanceof ActivosAppClient.OpcionMarca opcion) {
+            return opcion.doctorId;
+        }
+        return reporte.getDoctorId() != null ? reporte.getDoctorId() : sesion.userId;
+    }
+
+    /**
+     * Back to "Del doctor asignado", so a picked branding never carries over to the next report.
+     */
+    private void reiniciarMembrete() {
+        if (comboMembrete != null && comboMembrete.getItemCount() > 0) {
+            comboMembrete.setSelectedIndex(0);
+        }
     }
 
     /**
@@ -121,7 +156,7 @@ public class ReportBuilder extends JFrame {
             //the doctor changed the type: run the text through the filter again under the new
             //rules, and the report no longer belongs to the previously picked patient
             buscadorPacientes.sinBusqueda(() -> cedula.setText(cedula.getText()));
-            reporte.setPacienteId(null);
+            reporte.setPaciente(null);
         });
 
         ((AbstractDocument) cedula.getDocument()).setDocumentFilter(new FiltroDocumento(cedula, this::tipoDocumentoSeleccionado));
@@ -180,9 +215,9 @@ public class ReportBuilder extends JFrame {
         buscadorPacientes = new BuscadorPacientes(sesion, nombrePaciente, cedula,
                 paciente -> {
                     setTipoDocumento(paciente.tipoDocumento);
-                    reporte.setPacienteId(paciente.id);
+                    reporte.setPaciente(paciente);
                 },
-                () -> reporte.setPacienteId(null));
+                () -> reporte.setPaciente(null));
         setTitle("Crear Nuevo Reporte");
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
 
@@ -255,6 +290,9 @@ public class ReportBuilder extends JFrame {
         //fecha is now picked via calendar popup instead of free text, stored as dd/mm/yyyy
         SelectorFecha.adjuntarA(fecha);
 
+        //ARS: lista desplegable editable; el texto se sigue leyendo y guardando con ars.getText()
+        SelectorArs.adjuntarA(ars);
+
         //admin-only: assign/reassign this report to a specific doctor
         if (sesion.esAdmin()) {
             comboAsignarDoctor = new JComboBox<>();
@@ -264,8 +302,24 @@ public class ReportBuilder extends JFrame {
             mainToolbar.add(new JLabel("Asignar a: "));
             mainToolbar.add(comboAsignarDoctor);
             cargarListaDeDoctores();
+
+            //which doctor's logo, stamp, watermark and header text the PDF uses;
+            //defaults to the assigned doctor's
+            comboMembrete = new JComboBox<>();
+            comboMembrete.addItem(MEMBRETE_DEL_ASIGNADO);
+            comboMembrete.setToolTipText("Logo, sello, marca de agua y encabezado con los que se imprime el PDF");
+            comboMembrete.setPreferredSize(new Dimension(200, comboMembrete.getPreferredSize().height));
+            comboMembrete.setMaximumSize(comboMembrete.getPreferredSize());
+            mainToolbar.addSeparator();
+            mainToolbar.add(new JLabel("Membrete: "));
+            mainToolbar.add(comboMembrete);
+            cargarListaDeMarcas();
         }
 
+
+        //"Expedientes": documentos que suben las secretarias y reportes de cada paciente,
+        //con el aviso de documentos nuevos; va después de "Acceder Reportes Guardados"
+        AccesoExpediente.instalar(mainToolbar, 2, sesion, () -> reporte.getPaciente(), this::cargarReportePorId);
 
         //set the frame visible
         setVisible(true);
@@ -319,6 +373,7 @@ public class ReportBuilder extends JFrame {
         reporte.setResumenQx(resumenQx.getText());
         reporte.setPostQx(postCirugia.getText());
 
+        final String doctorMarca = doctorDeLaMarca();
         JDialog progreso = DialogoProgreso.mostrar(panelDeContenido, "Generando vista previa");
 
         SwingWorker<File, Void> worker = new SwingWorker<>() {
@@ -329,9 +384,7 @@ public class ReportBuilder extends JFrame {
                 try {
                     File temporal = File.createTempFile("vista_previa_", ".pdf");
                     temporal.deleteOnExit();
-                    ActivosAppClient.Activos activos = obtenerActivos();
-                    PdfReportGenerator.generar(reporte, imagenesComentarios, temporal,
-                            activos.logo, activos.sello, activos.marcaAgua);
+                    PdfReportGenerator.generar(reporte, imagenesComentarios, temporal, obtenerMarca(doctorMarca));
                     return temporal;
                 } catch (Exception e) {
                     error = e;
@@ -426,6 +479,7 @@ public class ReportBuilder extends JFrame {
         }
 
         final File destinoArchivo = destino;
+        final String doctorMarca = doctorDeLaMarca();
 
         JDialog progreso = DialogoProgreso.mostrar(panelDeContenido, "Generando reporte");
 
@@ -436,9 +490,7 @@ public class ReportBuilder extends JFrame {
             @Override
             protected Void doInBackground() {
                 try {
-                    ActivosAppClient.Activos activos = obtenerActivos();
-                    PdfReportGenerator.generar(reporte, imagenesComentarios, destinoArchivo,
-                            activos.logo, activos.sello, activos.marcaAgua);
+                    PdfReportGenerator.generar(reporte, imagenesComentarios, destinoArchivo, obtenerMarca(doctorMarca));
                 } catch (Exception e) {
                     error = e;
                 }
@@ -625,6 +677,36 @@ public class ReportBuilder extends JFrame {
         worker.execute();
     }
 
+    /**
+     * Fills the admin-only "Membrete" selector with every doctor that has
+     * branding set up (marca_doctor). If it fails, only "Del doctor asignado"
+     * stays, which is the normal behavior anyway.
+     */
+    private void cargarListaDeMarcas() {
+        SwingWorker<List<ActivosAppClient.OpcionMarca>, Void> worker = new SwingWorker<>() {
+
+            @Override
+            protected List<ActivosAppClient.OpcionMarca> doInBackground() {
+                try {
+                    return ActivosAppClient.listarMarcas(sesion);
+                } catch (Exception e) {
+                    return List.of();
+                }
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    for (ActivosAppClient.OpcionMarca opcion : get()) {
+                        comboMembrete.addItem(opcion);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        };
+        worker.execute();
+    }
+
     private void actualizarDoctorAsignado() {
         if (comboAsignarDoctor != null) {
             SupabaseReportesClient.DoctorInfo seleccionado = (SupabaseReportesClient.DoctorInfo) comboAsignarDoctor.getSelectedItem();
@@ -657,6 +739,7 @@ public class ReportBuilder extends JFrame {
         imagenesComentarios = imagenes;
         cargadoDesdeBorrador = true;
         seleccionarDoctorEnCombo(cargado.getDoctorId());
+        reiniciarMembrete();
 
         fecha.setText(safe(cargado.getFecha()));
         buscadorPacientes.sinBusqueda(() -> {
@@ -810,9 +893,10 @@ public class ReportBuilder extends JFrame {
             return;
         }
         boolean mismoPaciente = (eleccion == 1);
-        String pacienteConservado = mismoPaciente ? reporte.getPacienteId() : null;
+        Paciente pacienteConservado = mismoPaciente ? reporte.getPaciente() : null;
 
         seleccionarDoctorEnCombo(sesion.userId);
+        reiniciarMembrete();
         fecha.setText("");
         nombreProcedimiento.setText("");
         if (!mismoPaciente) {
@@ -838,7 +922,7 @@ public class ReportBuilder extends JFrame {
         postCirugia.setText("");
 
         reporte = new Reporte();
-        reporte.setPacienteId(pacienteConservado); //same patient keeps its UID, new report is still a new row
+        reporte.setPaciente(pacienteConservado); //same patient keeps its link, new report is still a new row
         imagenesComentarios = new ArrayList<>();
 
     }

@@ -133,10 +133,10 @@ public class SupabaseReportesClient {
 
         //every report points to a patient by UID: the one picked in the form, or the existing /
         //newly created patient for the typed document (cedula or passport)
-        String pacienteId = PacientesClient.asegurarPaciente(sesion, reporte);
-        reporte.setPacienteId(pacienteId);
-        if (pacienteId != null) {
-            cuerpo.put("paciente_id", pacienteId);
+        Paciente paciente = PacientesClient.asegurarPaciente(sesion, reporte);
+        reporte.setPaciente(paciente);
+        if (paciente != null) {
+            cuerpo.put("paciente_id", paciente.id);
         }
         cuerpo.put("estado", estado);
         cuerpo.put("fecha", reporte.getFecha());
@@ -225,6 +225,8 @@ public class SupabaseReportesClient {
         eliminarImagenesExistentes(sesion, reporteId);
 
         int orden = 1;
+        int totalImagenes = imagenes.size();
+        DialogoProgreso.avanzar(0, totalImagenes, "Subiendo imagen 1 de " + totalImagenes);
         for (DialogoImagenes.ImagenComentario ic : imagenes) {
             //stored under the folder of the doctor the report BELONGS to, not whoever happens to be
             //saving it - the storage policy only lets a doctor read their own folder, so images saved
@@ -250,6 +252,9 @@ public class SupabaseReportesClient {
             if (response.statusCode() >= 300) {
                 throw new IOException("Error al guardar imagen " + orden + ": " + response.body());
             }
+            DialogoProgreso.avanzar(orden, totalImagenes, orden < totalImagenes
+                    ? "Subiendo imagen " + (orden + 1) + " de " + totalImagenes
+                    : "Imágenes guardadas");
             orden++;
         }
     }
@@ -404,6 +409,27 @@ public class SupabaseReportesClient {
         return resultado;
     }
 
+    /**
+     * La ficha del paciente de un reporte. Si la consulta falla (sin red) o RLS
+     * no deja verla, se arma una ficha con el UID y los datos copiados en el
+     * reporte: lo que importa al volver a guardar es el UID, que no se pierde.
+     */
+    private static Paciente cargarPacienteDelReporte(SesionSupabase sesion, String pacienteId, Reporte reporte)
+            throws InterruptedException {
+        if (pacienteId == null || pacienteId.isEmpty()) {
+            return null;
+        }
+        try {
+            Paciente p = PacientesClient.obtener(sesion, pacienteId);
+            if (p != null) {
+                return p;
+            }
+        } catch (IOException e) {
+            System.err.println("No se pudo cargar el paciente " + pacienteId + ": " + e.getMessage());
+        }
+        return new Paciente(pacienteId, reporte.getNombre(), reporte.getCedula(), reporte.getTipoDocumento());
+    }
+
     public static ResultadoCarga cargarReporte(SesionSupabase sesion, String id) throws IOException, InterruptedException {
         HttpResponse<String> response = enviarConReintento(sesion, token -> HttpRequest.newBuilder()
                 .uri(URI.create(SUPABASE_URL + "/rest/v1/reportes?id=eq." + id + "&select=*"))
@@ -424,14 +450,14 @@ public class SupabaseReportesClient {
         Reporte reporte = new Reporte();
         reporte.setId(fila.get("id").asText());
         reporte.setDoctorId(texto(fila, "doctor_id"));
-        String pacienteIdCargado = texto(fila, "paciente_id");
-        reporte.setPacienteId(pacienteIdCargado.isEmpty() ? null : pacienteIdCargado);
         reporte.setFecha(texto(fila, "fecha"));
+        //the report's own copy of the patient data - exactly what was printed
         reporte.setNombre(texto(fila, "nombre"));
         reporte.setEdad(texto(fila, "edad"));
         reporte.setCedula(texto(fila, "cedula"));
         reporte.setTipoDocumento(texto(fila, "tipo_documento"));
         reporte.setArs(texto(fila, "ars"));
+        reporte.setPaciente(cargarPacienteDelReporte(sesion, texto(fila, "paciente_id"), reporte));
         reporte.setProcedimiento(texto(fila, "procedimiento"));
         reporte.setEnzianP(texto(fila, "enzian_p"));
         reporte.setEnzianO(texto(fila, "enzian_o"));
@@ -466,10 +492,17 @@ public class SupabaseReportesClient {
 
         List<DialogoImagenes.ImagenComentario> resultado = new ArrayList<>();
         JsonNode filas = MAPPER.readTree(response.body());
+        int totalImagenes = filas.size();
+        int descargadas = 0;
+        DialogoProgreso.avanzar(0, totalImagenes, "Descargando imagen 1 de " + totalImagenes);
         for (JsonNode fila : filas) {
             String path = fila.get("storage_path").asText();
             String comentario = texto(fila, "comentario");
             BufferedImage imagen = descargarImagen(sesion, path);
+            descargadas++;
+            DialogoProgreso.avanzar(descargadas, totalImagenes, descargadas < totalImagenes
+                    ? "Descargando imagen " + (descargadas + 1) + " de " + totalImagenes
+                    : "Imágenes listas");
             if (imagen != null) {
                 resultado.add(new DialogoImagenes.ImagenComentario(imagen, comentario));
             }

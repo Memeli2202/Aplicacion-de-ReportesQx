@@ -48,8 +48,24 @@ public class PdfReportGenerator {
     //alone on an otherwise near-empty final page
     private static final int LINEAS_RESERVADAS_FIRMA = 2;
 
+    /**
+     * @param marca la marca del doctor dueño del reporte (o la que eligió el
+     *              admin): encabezado, firma e imágenes. Cualquier imagen puede
+     *              faltar; el texto se imprime igual.
+     */
     public static void generar(Reporte reporte, List<DialogoImagenes.ImagenComentario> imagenes, File destino,
-                               ImageData logo, ImageData sello, ImageData marcaAgua) throws IOException {
+                               ActivosAppClient.MarcaDoctor marca) throws IOException {
+
+        if (marca == null) {
+            marca = ActivosAppClient.MarcaDoctor.vacia();
+        }
+        ImageData logo = marca.logo;
+        ImageData sello = marca.sello;
+        ImageData marcaAgua = marca.marcaAgua;
+        boolean hayTextoEncabezado = !marca.nombre.isBlank() || !marca.encabezado.isEmpty();
+        //the signature block goes out whenever there is a stamp OR a name to sign with -
+        //before, the doctor's lines lived inside the stamp check and vanished with it
+        boolean hayFirma = sello != null || !marca.nombre.isBlank() || !marca.firma.isEmpty();
 
         PdfDocument pdfDoc = new PdfDocument(new PdfWriter(destino.getAbsolutePath()));
         pdfDoc.addEventHandler(PdfDocumentEvent.END_PAGE, new MarcasFijas(logo, marcaAgua));
@@ -63,21 +79,22 @@ public class PdfReportGenerator {
                 documentoFinal.add(new Div().setHeight(altoLogo + LOGO_OFFSET));
                 documentoFinal.add(separador());
 
-                float xTexto = LOGO_ANCHO + LOGO_OFFSET + 30;
-                float anchoTexto = 280f;
-                float yTexto = (PageSize.LETTER.getHeight() - LOGO_OFFSET) - HEADER_ALTO_APROX - 10;
+                if (hayTextoEncabezado) {
+                    //text sits to the right of the logo, at a fixed spot on page 1
+                    float xTexto = LOGO_ANCHO + LOGO_OFFSET + 30;
+                    float anchoTexto = 280f;
+                    float yTexto = (PageSize.LETTER.getHeight() - LOGO_OFFSET) - HEADER_ALTO_APROX - 10;
 
-                Div bloqueHeader = new Div();
-                bloqueHeader.setFixedPosition(1, xTexto, yTexto, anchoTexto);
+                    Div bloqueHeader = bloqueEncabezado(marca);
+                    bloqueHeader.setFixedPosition(1, xTexto, yTexto, anchoTexto);
+                    documentoFinal.add(bloqueHeader);
+                }
 
-                bloqueHeader.add(new Paragraph("DRA. MELANIE D. PORTER").simulateBold().setFontSize(11).setMargin(0));
-                bloqueHeader.add(new Paragraph("Clínica Universitaria Unión Médica del Norte").setFontSize(9).setMargin(0));
-                bloqueHeader.add(new Paragraph("Avenida Juan Pablo Duarte No. 176").setFontSize(9).setMargin(0));
-                bloqueHeader.add(new Paragraph("Torre E 6to Piso • Suite 648").setFontSize(9).setMargin(0).simulateBold());
-                bloqueHeader.add(new Paragraph("Citas por WhatsApp: 809-975-9183 | IG: @dramelanieporter").setFontSize(9).setMargin(0));
-                bloqueHeader.add(new Paragraph("E-mail: consultoriodramelanieporter@gmail.com").setFontSize(9).setMargin(0));
-                documentoFinal.add(bloqueHeader);
-
+            } else if (hayTextoEncabezado) {
+                //no logo (the doctor has none, or it failed to download): the same
+                //text still goes out, as normal flowing content at the top of page 1
+                documentoFinal.add(bloqueEncabezado(marca));
+                documentoFinal.add(separador());
             }
 
 
@@ -108,6 +125,7 @@ public class PdfReportGenerator {
                 Table grid = new Table(UnitValue.createPercentArray(new float[]{1,1})).useAllAvailableWidth();
 
                 int numero = 1;
+                DialogoProgreso.avanzar(0, imagenes.size(), "Preparando imagen 1 de " + imagenes.size());
                 for(DialogoImagenes.ImagenComentario imagenYComentario : imagenes) {
                     BufferedImage numerada = conNumero(imagenYComentario.getImagen(), numero);
                     Image img = new Image(ImageDataFactory.create(toPngBytes(numerada)));
@@ -116,6 +134,9 @@ public class PdfReportGenerator {
 
                     Cell celdaImagen = new Cell().add(img).setBorder(Border.NO_BORDER);
                     grid.addCell(celdaImagen);
+                    DialogoProgreso.avanzar(numero, imagenes.size(), numero < imagenes.size()
+                            ? "Preparando imagen " + (numero + 1) + " de " + imagenes.size()
+                            : "Terminando el PDF...");
                     numero++;
                 }
                 //with 2 columns, an odd number of images leaves the last row with
@@ -181,9 +202,9 @@ public class PdfReportGenerator {
             //which comes after resumen) is the one that gets glued to it.
             //Enzian can be "cola" too - a small bounded table can be held back
             //as a whole unit just as easily as a couple of text lines can.
-            boolean postEsCola = sello != null && parrafosPost != null;
-            boolean enzianEsCola = sello != null && !postEsCola && hayEnzians;
-            boolean resumenEsCola = sello != null && !postEsCola && !enzianEsCola && parrafosResumen != null;
+            boolean postEsCola = hayFirma && parrafosPost != null;
+            boolean enzianEsCola = hayFirma && !postEsCola && hayEnzians;
+            boolean resumenEsCola = hayFirma && !postEsCola && !enzianEsCola && parrafosResumen != null;
 
             List<IBlockElement> colaParaFirma = new ArrayList<>();
 
@@ -238,7 +259,7 @@ public class PdfReportGenerator {
             //doesn't fit on the current page, the whole thing - real text and
             //signature together - moves to a fresh page as one piece, so the
             //signature never lands alone on an otherwise near-empty page.
-            if(sello != null) {
+            if(hayFirma) {
                 //deliberately NOT width-constrained: colaParaFirma may contain
                 //held-back report-text lines that need the FULL page width to
                 //match the rest of the paragraph they were split from. The
@@ -253,24 +274,49 @@ public class PdfReportGenerator {
                     bloqueFirma.add(new Paragraph(" "));
                 }
 
-                float anchoSello = 156f;
-                float altoSello = anchoSello * sello.getHeight() / sello.getWidth();
-                Image selloImg = new Image(sello);
-                selloImg.scaleToFit(anchoSello, altoSello);
-                selloImg.setMarginBottom(4f);
-                bloqueFirma.add(selloImg);
+                if (sello != null) {
+                    float anchoSello = 156f;
+                    float altoSello = anchoSello * sello.getHeight() / sello.getWidth();
+                    Image selloImg = new Image(sello);
+                    selloImg.scaleToFit(anchoSello, altoSello);
+                    selloImg.setMarginBottom(4f);
+                    bloqueFirma.add(selloImg);
+                } else {
+                    //no stamp: leave room to sign by hand above the name
+                    bloqueFirma.add(new Div().setHeight(40f));
+                }
 
-                bloqueFirma.add(new Paragraph("DRA. MELANIE D. PORTER").simulateBold().setFontSize(11).setMargin(0));
-                bloqueFirma.add(new Paragraph("Gineco-Obstetra").setFontSize(8).setMargin(0));
-                bloqueFirma.add(new Paragraph("Reproducción Humana Asistida").setFontSize(8).setMargin(0));
-                bloqueFirma.add(new Paragraph("Laparo-Histeroscopía Avanzada").setFontSize(8).setMargin(0));
-                bloqueFirma.add(new Paragraph("Endometriosis Infiltrativa Profunda").setFontSize(8).setMargin(0));
+                if (!marca.nombre.isBlank()) {
+                    bloqueFirma.add(new Paragraph(marca.nombre).simulateBold().setFontSize(11).setMargin(0));
+                }
+                for (String linea : marca.firma) {
+                    bloqueFirma.add(new Paragraph(linea).setFontSize(8).setMargin(0));
+                }
 
                 documentoFinal.add(bloqueFirma);
             }
 
 
         }
+    }
+
+    /**
+     * The doctor's name (bold) and header lines, each bold or not as set in
+     * marca_doctor. Position is decided by the caller.
+     */
+    private static Div bloqueEncabezado(ActivosAppClient.MarcaDoctor marca) {
+        Div bloque = new Div();
+        if (!marca.nombre.isBlank()) {
+            bloque.add(new Paragraph(marca.nombre).simulateBold().setFontSize(11).setMargin(0));
+        }
+        for (ActivosAppClient.LineaEncabezado linea : marca.encabezado) {
+            Paragraph p = new Paragraph(linea.texto).setFontSize(9).setMargin(0);
+            if (linea.negrita) {
+                p.simulateBold();
+            }
+            bloque.add(p);
+        }
+        return bloque;
     }
 
     /**

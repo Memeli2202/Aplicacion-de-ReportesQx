@@ -37,7 +37,7 @@ import java.util.Optional;
 public class VersionChecker {
 
     //bump this by hand whenever you tag and publish a new release
-    public static final String CURRENT_VERSION = "1.2.9";
+    public static final String CURRENT_VERSION = "1.2.10";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -227,11 +227,34 @@ public class VersionChecker {
                 .timeout(Duration.ofMinutes(5)) //installers can be sizable
                 .GET()
                 .build();
-        HttpResponse<Path> respuesta = client.send(request, HttpResponse.BodyHandlers.ofFile(destino));
+        //read it in chunks instead of straight to a file, so the loading card
+        //can show "12.4 de 85.0 MB" as the bytes arrive
+        HttpResponse<java.io.InputStream> respuesta = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        long total = respuesta.headers().firstValueAsLong("Content-Length").orElse(-1);
+        long recibidos = 0;
+        long ultimoAviso = 0;
+        try (java.io.InputStream entrada = respuesta.body();
+             java.io.OutputStream salida = Files.newOutputStream(destino)) {
+            byte[] bufer = new byte[64 * 1024];
+            int leidos;
+            while ((leidos = entrada.read(bufer)) != -1) {
+                salida.write(bufer, 0, leidos);
+                recibidos += leidos;
+                //about every 256 KB is plenty for a smooth bar without flooding the UI
+                if (total > 0 && (recibidos - ultimoAviso >= 256 * 1024 || recibidos == total)) {
+                    ultimoAviso = recibidos;
+                    DialogoProgreso.avanzar(recibidos, total, megas(recibidos) + " de " + megas(total) + " MB");
+                }
+            }
+        }
         if (respuesta.statusCode() != 200 || Files.size(destino) < 1_000_000) {
             throw new IOException("descarga incompleta (HTTP " + respuesta.statusCode() + ")");
         }
         return destino;
+    }
+
+    private static String megas(long bytes) {
+        return String.format(java.util.Locale.ROOT, "%.1f", bytes / (1024.0 * 1024.0));
     }
 
     /**

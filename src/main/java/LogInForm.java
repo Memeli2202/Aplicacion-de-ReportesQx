@@ -186,10 +186,23 @@ public class LogInForm extends JDialog {
     }
 
 
+    /**
+     * Shows the login dialog until someone who can use the desktop app logs
+     * in (or the dialog is closed, which returns null). Secretaries and
+     * accounts not yet approved by an admin get a message and the dialog again.
+     */
     public static SesionSupabase mostrar(Frame parent) {
-        LogInForm dialogo = new LogInForm(parent);
-        dialogo.setVisible(true);
-        return dialogo.sesion;
+        while (true) {
+            LogInForm dialogo = new LogInForm(parent);
+            dialogo.setVisible(true);
+            SesionSupabase sesion = dialogo.sesion;
+            if (sesion == null || SupabaseAuthClient.puedeUsarEscritorio(sesion)) {
+                return sesion;
+            }
+            JOptionPane.showMessageDialog(parent, SupabaseAuthClient.mensajeSinAcceso(sesion),
+                    "Doctor Helper", JOptionPane.INFORMATION_MESSAGE);
+            SupabaseAuthClient.cerrarSesion();
+        }
     }
 
     /**

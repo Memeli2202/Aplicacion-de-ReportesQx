@@ -2,6 +2,7 @@ import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -17,6 +18,9 @@ import java.util.Map;
  * calls.
  */
 public class DialogoBorradores extends JDialog {
+    //posicion de la columna Fecha (igual con o sin la columna Doctor)
+    private static final int COLUMNA_FECHA = 2;
+
     private SupabaseReportesClient.ResumenBorrador seleccionado;
     private final boolean mostrarColumnaDoctor;
     private final Map<String, String> nombresPorDoctorId;
@@ -61,7 +65,20 @@ public class DialogoBorradores extends JDialog {
         tabla.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         tabla.setRowSelectionAllowed(true);
         tabla.setColumnSelectionAllowed(false);
-        tabla.setAutoCreateRowSorter(true);
+        //la columna Fecha se ordena por la fecha real, no por el texto dd/mm/aaaa
+        //(antes "02/03/2025" quedaba antes que "15/01/2024" porque se comparaba letra por letra)
+        TableRowSorter<DefaultTableModel> ordenador = new TableRowSorter<>(modeloTabla);
+        //los reportes sin fecha valida quedan siempre al final, en ambas direcciones
+        ordenador.setComparator(COLUMNA_FECHA, (Object x, Object y) -> {
+            CeldaFecha fx = (CeldaFecha) x;
+            CeldaFecha fy = (CeldaFecha) y;
+            if ((fx.fecha == null) != (fy.fecha == null)) {
+                int sinFechaAlFinal = fx.fecha == null ? 1 : -1;
+                return esDescendente(ordenador) ? -sinFechaAlFinal : sinFechaAlFinal;
+            }
+            return fx.compareTo(fy);
+        });
+        tabla.setRowSorter(ordenador);
         tabla.setRowHeight(24);
         tabla.getTableHeader().setReorderingAllowed(false);
 
@@ -199,9 +216,9 @@ public class DialogoBorradores extends JDialog {
                 filasActuales.add(b);
                 if (mostrarColumnaDoctor) {
                     String nombreDoctor = nombresPorDoctorId.getOrDefault(b.doctorId, "Desconocido");
-                    modeloTabla.addRow(new Object[]{safe(b.nombre), Documento.paraMostrar(b.cedula), safe(b.fecha), safe(b.estado), nombreDoctor});
+                    modeloTabla.addRow(new Object[]{safe(b.nombre), Documento.paraMostrar(b.cedula), new CeldaFecha(b), safe(b.estado), nombreDoctor});
                 } else {
-                    modeloTabla.addRow(new Object[]{safe(b.nombre), Documento.paraMostrar(b.cedula), safe(b.fecha), safe(b.estado)});
+                    modeloTabla.addRow(new Object[]{safe(b.nombre), Documento.paraMostrar(b.cedula), new CeldaFecha(b), safe(b.estado)});
                 }
             }
         }
@@ -250,6 +267,50 @@ public class DialogoBorradores extends JDialog {
     private boolean coincideDocumento(SupabaseReportesClient.ResumenBorrador b, String texto) {
         String buscado = Documento.sinFormato(texto);
         return !buscado.isEmpty() && Documento.sinFormato(b.cedula).contains(buscado);
+    }
+
+    /**
+     * Celda de la columna Fecha: se muestra el texto tal como se guardo
+     * (dd/mm/aaaa), pero al ordenar se compara la fecha real. Usa fecha_date
+     * si existe y, si no, intenta leer el texto. Los reportes sin fecha
+     * valida (reportes viejos de texto libre o vacios) siempre van al
+     * final, y entre ellos se ordenan por el texto.
+     */
+    private static final class CeldaFecha implements Comparable<CeldaFecha> {
+        private final String texto;
+        private final LocalDate fecha;
+
+        CeldaFecha(SupabaseReportesClient.ResumenBorrador b) {
+            this.texto = safe(b.fecha);
+            this.fecha = b.fechaDate != null ? b.fechaDate : SelectorFecha.parsear(b.fecha);
+        }
+
+        @Override
+        public int compareTo(CeldaFecha otra) {
+            if (fecha != null && otra.fecha != null) {
+                return fecha.compareTo(otra.fecha);
+            }
+            if (fecha != null) {
+                return -1;
+            }
+            if (otra.fecha != null) {
+                return 1;
+            }
+            return texto.compareToIgnoreCase(otra.texto);
+        }
+
+        @Override
+        public String toString() {
+            return texto;
+        }
+    }
+
+    //el ordenador invierte el comparador al ordenar de mayor a menor, asi que hay que compensarlo
+    private static boolean esDescendente(TableRowSorter<?> ordenador) {
+        List<? extends RowSorter.SortKey> claves = ordenador.getSortKeys();
+        return !claves.isEmpty()
+                && claves.get(0).getColumn() == COLUMNA_FECHA
+                && claves.get(0).getSortOrder() == SortOrder.DESCENDING;
     }
 
     private static String safe(String s) {
