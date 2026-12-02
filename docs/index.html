@@ -51,8 +51,28 @@
 <body>
 <div class="tarjeta">
     <div class="icono">✓</div>
-    <h1>Cuenta confirmada</h1>
-    <p>Tu cuenta ha sido verificada correctamente. Puedes cerrar esta pestaña y volver a la aplicación para iniciar sesión.</p>
+    <h1 id="titulo">Cuenta confirmada</h1>
+    <p id="texto">Tu cuenta ha sido verificada correctamente. Puedes cerrar esta pestaña y volver a la aplicación para iniciar sesión.</p>
 </div>
+<script>
+    // Un enlace de "restablecer contraseña" que llegue aquí (porque el correo
+    // apunta a la dirección principal) se pasa a la página de la contraseña nueva.
+    (function () {
+        var hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+        var query = new URLSearchParams(location.search);
+        if (hash.get("type") === "recovery" || query.get("type") === "recovery") {
+            location.replace("restablecer.html" + location.search + location.hash);
+            return;
+        }
+        // Enlace vencido o ya usado: no decir "Cuenta confirmada"
+        if (hash.get("error") || query.get("error")) {
+            document.querySelector(".icono").textContent = "!";
+            document.querySelector(".icono").style.backgroundColor = "#C62828";
+            document.getElementById("titulo").textContent = "Este enlace ya no sirve";
+            document.getElementById("texto").textContent = "El enlace venció o ya se usó. Si necesitas uno nuevo, pídelo a la administración de la clínica.";
+            history.replaceState(null, "", location.pathname);
+        }
+    })();
+</script>
 </body>
 </html>
