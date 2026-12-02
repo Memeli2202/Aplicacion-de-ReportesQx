@@ -92,6 +92,8 @@ jobs:
             --app-version ${{ steps.version.outputs.version }}
             --dest dist
             --add-modules java.desktop,java.xml,java.logging,java.naming,java.net.http,java.management,java.security.jgss,java.instrument,jdk.crypto.ec,jdk.crypto.cryptoki,jdk.unsupported,jdk.charsets
+            # lets FlatLaf load its small Windows helper without Java's "restricted method" warning
+            --java-options "--enable-native-access=ALL-UNNAMED"
           )
 
           jpackage "${COMMON_ARGS[@]}" \
