@@ -66,6 +66,34 @@ public class DocumentosPacienteClient {
         }
     }
 
+    /** Un paciente del doctor con algún cambio reciente (pacientes_recientes.sql). */
+    public static final class PacienteReciente {
+        public final Paciente paciente;
+        public final OffsetDateTime ultimoCambio;
+        public final String motivo; //paciente_nuevo | paciente_editado | reporte | documento
+
+        public PacienteReciente(Paciente paciente, OffsetDateTime ultimoCambio, String motivo) {
+            this.paciente = paciente;
+            this.ultimoCambio = ultimoCambio;
+            this.motivo = motivo;
+        }
+
+        public String motivoLegible() {
+            return switch (motivo == null ? "" : motivo) {
+                case "paciente_nuevo" -> "Paciente nuevo";
+                case "paciente_editado" -> "Datos editados";
+                case "reporte" -> "Reporte guardado";
+                case "documento" -> "Documento subido";
+                default -> "Cambio";
+            };
+        }
+
+        @Override
+        public String toString() {
+            return paciente.nombre + "  (" + motivoLegible() + ")";
+        }
+    }
+
     // -----------------------------------------------------------------
     // Lectura
     // -----------------------------------------------------------------
@@ -93,6 +121,7 @@ public class DocumentosPacienteClient {
                     fila.path("paciente_id").asText(),
                     texto(fila, "doctor_id"),
                     texto(fila, "tipo"),
+                    texto(fila, "motivo"),
                     texto(fila, "titulo"),
                     fecha(fila, "fecha_estudio"),
                     texto(fila, "descripcion"),
@@ -161,6 +190,55 @@ public class DocumentosPacienteClient {
         List<PacienteConNuevos> lista = new ArrayList<>();
         for (Paciente p : pacientes.values()) {
             lista.add(new PacienteConNuevos(p, cuenta.get(p.id)));
+        }
+        return lista;
+    }
+
+    /**
+     * Para el doctor: sus pacientes con algún cambio en los últimos días
+     * (ficha creada o editada, reporte guardado, documento subido para él),
+     * el más reciente primero. Lo calcula la función pacientes_recientes()
+     * de pacientes_recientes.sql, que respeta los permisos de cada tabla.
+     */
+    public static List<PacienteReciente> pacientesRecientesDelDoctor(SesionSupabase sesion, int dias) throws IOException, InterruptedException {
+        JsonNode json = getJson(sesion, "/rest/v1/rpc/pacientes_recientes?p_dias=" + dias,
+                "Error al cargar los pacientes recientes");
+        List<PacienteReciente> lista = new ArrayList<>();
+        for (JsonNode fila : json) {
+            String id = fila.path("id").asText();
+            lista.add(new PacienteReciente(
+                    new Paciente(id, texto(fila, "nombre"), texto(fila, "documento"), texto(fila, "tipo_documento")),
+                    momento(fila, "ultimo_cambio"),
+                    texto(fila, "motivo")));
+        }
+        return lista;
+    }
+
+    /**
+     * Para la secretaria: pacientes con documentos subidos recientemente (los
+     * últimos 300 que puede ver, es decir, de sus doctores o subidos por
+     * ella), el más reciente primero. "nuevos" es aquí cuántos documentos de
+     * ese paciente hay entre esos recientes.
+     */
+    public static List<PacienteConNuevos> pacientesRecientes(SesionSupabase sesion) throws IOException, InterruptedException {
+        JsonNode json = getJson(sesion, "/rest/v1/documentos_paciente?select=paciente_id,pacientes(id,nombre,documento,tipo_documento)"
+                        + "&order=created_at.desc&limit=300",
+                "Error al cargar los documentos recientes");
+        Map<String, Paciente> pacientes = new LinkedHashMap<>();
+        Map<String, Integer> cuenta = new HashMap<>();
+        for (JsonNode fila : json) {
+            JsonNode p = fila.path("pacientes");
+            if (p.isMissingNode() || p.isNull()) {
+                continue;
+            }
+            String id = p.path("id").asText();
+            pacientes.putIfAbsent(id, new Paciente(id, texto(p, "nombre"), texto(p, "documento"), texto(p, "tipo_documento")));
+            cuenta.merge(id, 1, Integer::sum);
+        }
+        List<PacienteConNuevos> lista = new ArrayList<>();
+        for (Paciente p : pacientes.values()) {
+            lista.add(new PacienteConNuevos(p, cuenta.get(p.id)));
+            if (lista.size() >= 60) break;
         }
         return lista;
     }
@@ -238,7 +316,8 @@ public class DocumentosPacienteClient {
                 .build());
         comprobar(response, "Error al borrar el documento");
         if (MAPPER.readTree(response.body()).isEmpty()) {
-            throw new IOException("Solo el doctor para quien se subió este documento (o un administrador) puede borrarlo.");
+            throw new IOException("No tiene permiso para borrar este documento.\n"
+                    + "Lo pueden borrar el doctor para quien se subió, sus secretarias o un administrador.");
         }
 
         //2) los archivos

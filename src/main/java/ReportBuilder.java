@@ -1,3 +1,4 @@
+import com.formdev.flatlaf.FlatLaf;
 import com.intellij.uiDesigner.core.GridConstraints;
 import com.intellij.uiDesigner.core.GridLayoutManager;
 import com.intellij.uiDesigner.core.Spacer;
@@ -5,6 +6,8 @@ import com.itextpdf.io.image.ImageData;
 import com.itextpdf.io.image.ImageDataFactory;
 
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.text.AbstractDocument;
 import javax.swing.text.JTextComponent;
 import java.awt.*;
@@ -123,7 +126,8 @@ public class ReportBuilder extends JFrame {
     }
 
     /**
-     * Turns the "Cédula" label into a Cédula / Pasaporte selector and makes the
+     * Adds a Cédula / Pasaporte selector inside the document field (the label
+     * next to it becomes "Documento") and makes the
      * document field format itself while typing: a cedula only accepts digits
      * and adds the dashes (000-0000000-0) on its own, a passport accepts
      * letters and digits in capitals. What gets saved is always without
@@ -143,11 +147,30 @@ public class ReportBuilder extends JFrame {
         }
 
         comboTipoDocumento = new JComboBox<>(new String[]{"Cédula", "Pasaporte"});
-        panelDeContenido.remove(etiqueta);
-        panelDeContenido.add(comboTipoDocumento, new GridConstraints(4, 1, 1, 1,
-                GridConstraints.ANCHOR_WEST, GridConstraints.FILL_NONE,
-                GridConstraints.SIZEPOLICY_FIXED, GridConstraints.SIZEPOLICY_FIXED,
-                null, new Dimension(138, -1), null, 0, false));
+        if (UIManager.getLookAndFeel() instanceof FlatLaf) {
+            //the selector goes INSIDE the document field, at its left edge, so the row
+            //reads "Documento  [Cédula v | 001-1234567-8]" and looks like every other row
+            etiqueta.setText("Documento");
+            comboTipoDocumento.putClientProperty("FlatLaf.style",
+                    "borderWidth: 0; focusWidth: 0; innerFocusWidth: 0; arc: 0; padding: 0,6,0,2; "
+                            + "buttonBackground: null; buttonEditableBackground: null; buttonFocusedBackground: null; "
+                            + "buttonSeparatorWidth: 0; buttonArrowColor: #00ACC1");
+            comboTipoDocumento.setBackground(UIManager.getColor("TextField.background"));
+            comboTipoDocumento.setFocusable(false); //Tab goes straight to typing the number
+            comboTipoDocumento.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            JPanel dentroDelCampo = new JPanel(new BorderLayout());
+            dentroDelCampo.setOpaque(false);
+            dentroDelCampo.add(comboTipoDocumento, BorderLayout.CENTER);
+            dentroDelCampo.add(new JSeparator(SwingConstants.VERTICAL), BorderLayout.EAST);
+            cedula.putClientProperty("JTextField.leadingComponent", dentroDelCampo);
+        } else {
+            //without FlatLaf the field can't hold the selector: keep it in place of the label
+            panelDeContenido.remove(etiqueta);
+            panelDeContenido.add(comboTipoDocumento, new GridConstraints(4, 1, 1, 1,
+                    GridConstraints.ANCHOR_WEST, GridConstraints.FILL_NONE,
+                    GridConstraints.SIZEPOLICY_FIXED, GridConstraints.SIZEPOLICY_FIXED,
+                    null, new Dimension(138, -1), null, 0, false));
+        }
 
         comboTipoDocumento.addActionListener(e -> {
             if (ajustandoTipoDocumento) {
@@ -293,6 +316,22 @@ public class ReportBuilder extends JFrame {
         //ARS: lista desplegable editable; el texto se sigue leyendo y guardando con ars.getText()
         SelectorArs.adjuntarA(ars);
 
+        //fecha, nombre, cédula/pasaporte y ARS son obligatorios (ver faltanCamposObligatorios):
+        //el borde rojo de un campo que faltaba se quita en cuanto se escribe en él
+        for (JTextField campo : new JTextField[]{fecha, nombrePaciente, cedula, ars}) {
+            campo.getDocument().addDocumentListener(new DocumentListener() {
+                public void insertUpdate(DocumentEvent e) {
+                    quitarMarcaDeError(campo);
+                }
+
+                public void removeUpdate(DocumentEvent e) {
+                }
+
+                public void changedUpdate(DocumentEvent e) {
+                }
+            });
+        }
+
         //admin-only: assign/reassign this report to a specific doctor
         if (sesion.esAdmin()) {
             comboAsignarDoctor = new JComboBox<>();
@@ -420,9 +459,76 @@ public class ReportBuilder extends JFrame {
 
 
     /**
+     * Fecha, nombre, cédula (o pasaporte) y ARS son obligatorios para generar
+     * o guardar un reporte. Si falta alguno, marca en rojo los que faltan,
+     * pone el cursor en el primero y muestra un mensaje que los nombra.
+     * Devuelve true si falta algo (y entonces no se debe seguir).
+     * <p>
+     * La vista previa no lo exige, para poder revisar un reporte a medias.
+     */
+    private boolean faltanCamposObligatorios(String accion) {
+        List<String> faltan = new ArrayList<>();
+        JComponent primero = null;
+
+        if (fecha.getText().isBlank()) {
+            faltan.add("Fecha");
+            marcarError(fecha);
+            primero = fecha;
+        }
+        if (nombrePaciente.getText().isBlank()) {
+            faltan.add("Nombre");
+            marcarError(nombrePaciente);
+            if (primero == null) primero = nombrePaciente;
+        }
+        String documento = documentoSinFormato();
+        boolean esPasaporte = Documento.PASAPORTE.equals(tipoDocumentoSeleccionado());
+        if (documento.isEmpty()) {
+            faltan.add(esPasaporte ? "Pasaporte" : "Cédula");
+        } else if (!esPasaporte && documento.length() != Documento.LARGO_CEDULA) {
+            faltan.add("Cédula completa (tiene " + documento.length() + " de " + Documento.LARGO_CEDULA + " dígitos)");
+        }
+        if (documento.isEmpty() || (!esPasaporte && documento.length() != Documento.LARGO_CEDULA)) {
+            marcarError(cedula);
+            if (primero == null) primero = cedula;
+        }
+        if (ars.getText().isBlank()) {
+            faltan.add("ARS");
+            marcarError(ars);
+            if (primero == null) primero = ars;
+        }
+
+        if (faltan.isEmpty()) {
+            return false;
+        }
+        if (primero != null && primero != fecha) {
+            primero.requestFocusInWindow(); //la fecha se elige con el calendario: solo se marca
+        }
+        JOptionPane.showMessageDialog(panelDeContenido,
+                "Para " + accion + " faltan estos datos obligatorios:\n\n• " + String.join("\n• ", faltan),
+                "Faltan datos", JOptionPane.WARNING_MESSAGE);
+        return true;
+    }
+
+    /**
+     * Borde rojo (FlatLaf). En la ARS se marca la lista desplegable que contiene el campo.
+     */
+    private static void marcarError(JTextField campo) {
+        Component c = SwingUtilities.getAncestorOfClass(JComboBox.class, campo);
+        ((JComponent) (c != null ? c : campo)).putClientProperty("JComponent.outline", "error");
+    }
+
+    private static void quitarMarcaDeError(JTextField campo) {
+        Component c = SwingUtilities.getAncestorOfClass(JComboBox.class, campo);
+        ((JComponent) (c != null ? c : campo)).putClientProperty("JComponent.outline", null);
+    }
+
+    /**
      * Generates a report with the information filled in by the user
      */
     private void generarReporte() {
+        if (faltanCamposObligatorios("generar el reporte")) {
+            return;
+        }
 
         reporte.setFecha(fecha.getText());
         actualizarDoctorAsignado();
@@ -784,6 +890,9 @@ public class ReportBuilder extends JFrame {
         if (!cargadoDesdeBorrador) {
             return;
         }
+        if (faltanCamposObligatorios("guardar los cambios")) {
+            return;
+        }
 
         reporte.setFecha(fecha.getText());
         actualizarDoctorAsignado();
@@ -857,7 +966,7 @@ public class ReportBuilder extends JFrame {
 
         SesionSupabase nuevaSesion = LogInForm.mostrar(null);
         if (nuevaSesion != null) {
-            new ReportBuilder(nuevaSesion);
+            VentanaSecretaria.abrirVentanaPrincipal(nuevaSesion); //una secretaria no abre el formulario
         } else {
             System.exit(0);
         }
@@ -898,6 +1007,9 @@ public class ReportBuilder extends JFrame {
         seleccionarDoctorEnCombo(sesion.userId);
         reiniciarMembrete();
         fecha.setText("");
+        for (JTextField campo : new JTextField[]{fecha, nombrePaciente, cedula, ars}) {
+            quitarMarcaDeError(campo);
+        }
         nombreProcedimiento.setText("");
         if (!mismoPaciente) {
             buscadorPacientes.sinBusqueda(() -> {
@@ -928,17 +1040,23 @@ public class ReportBuilder extends JFrame {
     }
 
     /**
-     * Generates the file name for the PDF based on the patients name
+     * File name for the PDF: motivo_doctor_paciente_fecha.pdf (see NombreArchivo)
      *
      * @param nombre the name of the patient
-     * @return the file name based on the patients name, free of any special characters not allowed in file names
+     * @return e.g. histeroscopia_Dra. Ana Pérez_María López_30-11-2026.pdf
      */
     private String nombreArchivo(String nombre) {
-        if (nombre == null || nombre.isBlank()) {
-            return "reporte.pdf";
+        //motivo_doctor_paciente_fecha.pdf, como en la app móvil y el expediente.
+        //Un reporte es histeroscopia si el procedimiento lo dice; si no, consulta.
+        String procedimiento = reporte.getProcedimiento() == null ? "" : reporte.getProcedimiento().toLowerCase();
+        String motivo = procedimiento.contains("histeroscop") ? NombreArchivo.HISTEROSCOPIA : NombreArchivo.CONSULTA;
+        String doctor = sesion.nombre;
+        if (comboAsignarDoctor != null
+                && comboAsignarDoctor.getSelectedItem() instanceof SupabaseReportesClient.DoctorInfo elegido
+                && elegido.nombre != null && !elegido.nombre.isBlank()) {
+            doctor = elegido.nombre;
         }
-        String archivo = nombre.trim().replaceAll("[\\\\/:*?\"<>|]", "");
-        return archivo.isBlank() ? "reporte.pdf" : archivo + ".pdf";
+        return NombreArchivo.pdf(motivo, doctor, nombre, NombreArchivo.fechaDelFormulario(reporte.getFecha()));
     }
 
     /**
@@ -968,7 +1086,7 @@ public class ReportBuilder extends JFrame {
         panelDeContenido = new JPanel();
         panelDeContenido.setLayout(new GridLayoutManager(20, 6, new Insets(10, 0, 0, 0), -1, -1));
         panelDeContenido.setMinimumSize(new Dimension(500, 550));
-        panelDeContenido.setPreferredSize(new Dimension(750, 700));
+        panelDeContenido.setPreferredSize(new Dimension(900, 700));
         final JLabel label1 = new JLabel();
         label1.setText("Fecha (dd/mm/aaaa)");
         panelDeContenido.add(label1, new GridConstraints(1, 1, 1, 1, GridConstraints.ANCHOR_WEST, GridConstraints.FILL_NONE, GridConstraints.SIZEPOLICY_WANT_GROW, GridConstraints.SIZEPOLICY_FIXED, null, new Dimension(138, 17), null, 0, false));

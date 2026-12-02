@@ -26,8 +26,8 @@ void main() {
                 } catch (Exception ignored) {
                 }
 
-                //a saved session of a secretary or a not-yet-approved account can't use
-                //the desktop app: explain and forget it (LogInForm checks new logins)
+                //a saved session of a not-yet-approved account can't use the
+                //desktop app: explain and forget it (LogInForm checks new logins)
                 if (sesion != null && !SupabaseAuthClient.puedeUsarEscritorio(sesion)) {
                     javax.swing.JOptionPane.showMessageDialog(null, SupabaseAuthClient.mensajeSinAcceso(sesion),
                             "Doctor Helper", javax.swing.JOptionPane.INFORMATION_MESSAGE);
@@ -41,7 +41,8 @@ void main() {
                 }
 
                 if (sesion != null) {
-                    new ReportBuilder(sesion);
+                    //doctors and admins get the report form; secretaries their own window
+                    VentanaSecretaria.abrirVentanaPrincipal(sesion);
                 } else {
                     //user closed the login dialog without authenticating
                     System.exit(0);

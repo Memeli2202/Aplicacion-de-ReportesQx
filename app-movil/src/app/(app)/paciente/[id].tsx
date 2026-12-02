@@ -1,11 +1,13 @@
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, FlatList, RefreshControl, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { obtenerPaciente, type Paciente } from '@/lib/pacientes';
 import { documentosDelPaciente, type ResumenDocumento } from '@/lib/documentos';
 import { etiqueta, paraMostrar } from '@/lib/documento';
 import { mensajeDeError } from '@/lib/supabase';
 import { useSesion } from '@/lib/sesion';
+import { puedeBorrar } from '@/lib/permisos';
+import { confirmarBorrado } from '@/componentes/confirmarBorrado';
 import { FilaDocumento } from '@/componentes/FilaDocumento';
 import { Boton } from '@/componentes/Boton';
 import { colores, estilos } from '@/componentes/estilos';
@@ -59,6 +61,16 @@ export default function PantallaPaciente() {
                     ? `${etiqueta(paciente.tipoDocumento)}: ${paraMostrar(paciente.tipoDocumento, paciente.documento)}`
                     : 'Sin documento'}
                 </Text>
+                <Text style={[estilos.texto, { marginTop: 8 }]}>
+                  Doctor: {paciente.doctorId ? paciente.doctorNombre || 'Otro doctor' : 'Sin asignar'}
+                </Text>
+                <Text style={estilos.texto}>ARS: {paciente.ars || '—'}</Text>
+                <Text style={estilos.texto}>Número de asegurado: {paciente.numeroAsegurado || '—'}</Text>
+                <Pressable onPress={() => router.push(`/editar-paciente/${paciente.id}`)} style={{ marginTop: 8 }}>
+                  <Text style={{ color: colores.primario, fontWeight: '600', fontSize: 15 }}>
+                    Cambiar doctor o seguro
+                  </Text>
+                </Pressable>
               </View>
             )}
             {error && <Text style={estilos.error}>{error}</Text>}
@@ -86,6 +98,12 @@ export default function PantallaPaciente() {
           <FilaDocumento
             documento={item}
             onExportar={() => router.push({ pathname: '/exportar/[pacienteId]', params: { pacienteId: id, doc: item.id } })}
+            onVer={() => router.push(`/documento/${item.id}`)}
+            onBorrar={
+              perfil && puedeBorrar(item, { ...perfil, doctores: doctores.map((x) => x.id) })
+                ? () => confirmarBorrado(item, cargar)
+                : undefined
+            }
           />
         )}
         ItemSeparatorComponent={() => <View style={{ height: 8 }} />}

@@ -77,6 +77,7 @@ src/lib/
   imagenes.ts               reduce fotos a 2400 px JPEG
   exportar.ts               baja los archivos y abre el menú de compartir
   pdfExpediente.ts          arma el PDF del expediente (se prueba sin teléfono)
+  nombreArchivo.ts          motivo (consulta/histeroscopia) y nombre motivo_doctor_paciente_fecha
 src/componentes/            botón, cámara, bloqueo con huella, filas, estilos
 pruebas/                    pruebas que corren sin teléfono
 ```

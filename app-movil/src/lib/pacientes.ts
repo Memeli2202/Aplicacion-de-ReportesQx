@@ -1,14 +1,29 @@
 import { supabase } from './supabase';
 import { normalizarTipo, paraGuardar, sinFormato, type TipoDocumento } from './documento';
+import { arsParaGuardar } from './ars';
 
 export interface Paciente {
   id: string;
   nombre: string;
   documento: string; // forma guardada, sin guiones; '' si no tiene
   tipoDocumento: TipoDocumento;
+  /** Doctor que atiende al paciente; null si no tiene. */
+  doctorId: string | null;
+  /** '' si no tiene doctor o si este usuario no puede ver ese doctor. */
+  doctorNombre: string;
+  ars: string; // '' si no tiene
+  numeroAsegurado: string; // '' si no tiene
 }
 
-const COLUMNAS = 'id, nombre, documento, tipo_documento';
+/** Doctor, ARS y número de asegurado (se guardan en la ficha del paciente). */
+export interface DatosSeguro {
+  doctorId: string | null;
+  ars: string;
+  numeroAsegurado: string;
+}
+
+const COLUMNAS =
+  'id, nombre, documento, tipo_documento, doctor_id, ars, numero_asegurado, doctor:doctor_id(nombre)';
 
 function leer(fila: Record<string, unknown>): Paciente {
   return {
@@ -16,6 +31,21 @@ function leer(fila: Record<string, unknown>): Paciente {
     nombre: (fila.nombre as string) ?? '',
     documento: (fila.documento as string | null) ?? '',
     tipoDocumento: normalizarTipo(fila.tipo_documento as string | null),
+    doctorId: (fila.doctor_id as string | null) ?? null,
+    doctorNombre: (fila.doctor as { nombre?: string | null } | null)?.nombre ?? '',
+    ars: (fila.ars as string | null) ?? '',
+    numeroAsegurado: (fila.numero_asegurado as string | null) ?? '',
+  };
+}
+
+/** Columnas de la tabla para doctor, ARS y número (vacíos como null). */
+function columnasSeguro(datos: DatosSeguro) {
+  const ars = arsParaGuardar(datos.ars);
+  const numero = datos.numeroAsegurado.trim();
+  return {
+    doctor_id: datos.doctorId,
+    ars: ars === '' ? null : ars,
+    numero_asegurado: numero === '' ? null : numero,
   };
 }
 
@@ -73,7 +103,12 @@ export type ResultadoCrear =
  * Crea un paciente. Si ya hay uno con el mismo documento (índice único sobre
  * documento_norm), devuelve ese en lugar de crear un duplicado.
  */
-export async function crearPaciente(nombre: string, tipo: TipoDocumento, documento: string): Promise<ResultadoCrear> {
+export async function crearPaciente(
+  nombre: string,
+  tipo: TipoDocumento,
+  documento: string,
+  seguro: DatosSeguro,
+): Promise<ResultadoCrear> {
   const existente = await buscarPorDocumento(tipo, documento);
   if (existente) return { estado: 'existente', paciente: existente };
 
@@ -84,6 +119,7 @@ export async function crearPaciente(nombre: string, tipo: TipoDocumento, documen
       nombre: nombre.trim(),
       tipo_documento: tipo,
       documento: guardado === '' ? null : guardado,
+      ...columnasSeguro(seguro),
     })
     .select(COLUMNAS)
     .single();
@@ -97,4 +133,16 @@ export async function crearPaciente(nombre: string, tipo: TipoDocumento, documen
     throw error;
   }
   return { estado: 'creado', paciente: leer(data) };
+}
+
+/** Cambia el doctor, la ARS y el número de asegurado de un paciente. */
+export async function guardarSeguro(id: string, datos: DatosSeguro): Promise<Paciente> {
+  const { data, error } = await supabase
+    .from('pacientes')
+    .update(columnasSeguro(datos))
+    .eq('id', id)
+    .select(COLUMNAS)
+    .single();
+  if (error) throw error;
+  return leer(data);
 }

@@ -120,20 +120,19 @@ public class SupabaseAuthClient {
     }
 
     /**
-     * Whether this account can use the desktop app. Secretaries use the phone
-     * app, and a 'pendiente' account has no access until an admin approves
-     * it. If the role couldn't be read (null), the app opens anyway: the
-     * database rules still decide what it can see.
+     * Whether this account can use the desktop app. A 'pendiente' account has
+     * no access until an admin approves it. Secretaries can log in: they get
+     * VentanaSecretaria (patient documents and PDFs only) instead of the
+     * report form - see VentanaSecretaria.abrirVentanaPrincipal(). If the role
+     * couldn't be read (null), the app opens anyway: the database rules still
+     * decide what it can see.
      */
     public static boolean puedeUsarEscritorio(SesionSupabase sesion) {
-        return !"secretaria".equals(sesion.rol) && !"pendiente".equals(sesion.rol);
+        return !"pendiente".equals(sesion.rol);
     }
 
     /** The message shown when puedeUsarEscritorio() is false. */
     public static String mensajeSinAcceso(SesionSupabase sesion) {
-        if ("secretaria".equals(sesion.rol)) {
-            return "Esta cuenta es de secretaria.\nUse la app móvil Doctor Helper para subir documentos de pacientes.";
-        }
         return "Su cuenta todavía no tiene acceso.\nPídale a la administradora que la apruebe y vuelva a iniciar sesión.";
     }
 

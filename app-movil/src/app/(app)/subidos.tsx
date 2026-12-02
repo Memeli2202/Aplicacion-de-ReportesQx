@@ -1,8 +1,10 @@
 import { useCallback, useState } from 'react';
 import { Alert, RefreshControl, ScrollView, Text, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSesion } from '@/lib/sesion';
-import { borrarDocumento, sePuedeBorrar, subidosHoy, type ResumenDocumento } from '@/lib/documentos';
+import { subidosHoy, type ResumenDocumento } from '@/lib/documentos';
+import { puedeBorrar } from '@/lib/permisos';
+import { confirmarBorrado } from '@/componentes/confirmarBorrado';
 import { descartarPendiente, listarPendientes, subirTodo, type Pendiente } from '@/lib/cola';
 import { mostrarFechaHora } from '@/lib/fecha';
 import { mensajeDeError } from '@/lib/supabase';
@@ -15,7 +17,7 @@ import { colores, estilos } from '@/componentes/estilos';
  * (sin internet o con error), con opción de reintentar o descartar.
  */
 export default function PantallaSubidos() {
-  const { sesion } = useSesion();
+  const { sesion, perfil, doctores } = useSesion();
   const [pendientes, setPendientes] = useState<Pendiente[]>([]);
   const [subidos, setSubidos] = useState<ResumenDocumento[]>([]);
   const [cargando, setCargando] = useState(false);
@@ -68,23 +70,7 @@ export default function PantallaSubidos() {
     ]);
   };
 
-  const borrar = (d: ResumenDocumento) => {
-    Alert.alert('Borrar documento', `¿Borrar "${d.titulo}" de ${d.pacienteNombre}? Los doctores ya no lo verán.`, [
-      { text: 'Cancelar', style: 'cancel' },
-      {
-        text: 'Borrar',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await borrarDocumento(d.id);
-          } catch (e) {
-            Alert.alert('No se pudo borrar', mensajeDeError(e));
-          }
-          cargar();
-        },
-      },
-    ]);
-  };
+  const borrar = (d: ResumenDocumento) => confirmarBorrado(d, cargar);
 
   return (
     <ScrollView
@@ -122,11 +108,14 @@ export default function PantallaSubidos() {
           key={d.id}
           documento={d}
           mostrarPaciente
-          onBorrar={sesion && sePuedeBorrar(d, sesion.user.id) ? () => borrar(d) : undefined}
+          onVer={() => router.push(`/documento/${d.id}`)}
+          onBorrar={
+            perfil && puedeBorrar(d, { ...perfil, doctores: doctores.map((x) => x.id) }) ? () => borrar(d) : undefined
+          }
         />
       ))}
       <Text style={[estilos.textoSuave, { marginTop: 8 }]}>
-        Puede borrar lo que subió durante 24 horas, por si se equivocó de paciente o de foto.
+        Puede borrar los documentos de sus doctores en cualquier momento, desde aquí o desde la ficha del paciente.
       </Text>
     </ScrollView>
   );

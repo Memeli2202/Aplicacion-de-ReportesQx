@@ -10,6 +10,7 @@ import { borrarSinError, prepararImagen } from '@/lib/imagenes';
 import { aFechaIso, mascaraFecha } from '@/lib/fecha';
 import { mensajeDeError } from '@/lib/supabase';
 import { MAX_PAGINAS } from '@/config';
+import { MOTIVOS, etiquetaMotivo, nombreDocumento, type Motivo } from '@/lib/nombreArchivo';
 import { Camara } from '@/componentes/Camara';
 import { Boton } from '@/componentes/Boton';
 import { colores, estilos } from '@/componentes/estilos';
@@ -46,6 +47,7 @@ export default function PantallaAgregar() {
   const { doctores } = useSesion();
   const [paciente, setPaciente] = useState<Paciente | null>(null);
   const [doctorId, setDoctorId] = useState<string | null>(doctores.length === 1 ? doctores[0].id : null);
+  const [motivo, setMotivo] = useState<Motivo | null>(null);
   const [paginas, setPaginas] = useState<Pagina[]>([]);
   const [titulo, setTitulo] = useState('');
   const [fecha, setFecha] = useState('');
@@ -67,7 +69,15 @@ export default function PantallaAgregar() {
   );
 
   useEffect(() => {
-    obtenerPaciente(pacienteId).then(setPaciente).catch((e) => setError(mensajeDeError(e)));
+    obtenerPaciente(pacienteId)
+      .then((p) => {
+        setPaciente(p);
+        // Si el paciente tiene doctor y es uno de los míos, ya queda elegido
+        if (p?.doctorId && doctores.some((d) => d.id === p.doctorId)) {
+          setDoctorId((actual) => actual ?? p.doctorId);
+        }
+      })
+      .catch((e) => setError(mensajeDeError(e)));
   }, [pacienteId]);
 
   const agregar = (nuevas: Pagina[]) => {
@@ -147,6 +157,7 @@ export default function PantallaAgregar() {
   const subir = async () => {
     setError(null);
     const doctor = doctores.find((d) => d.id === doctorId);
+    if (!motivo) return setError('Elija si el documento es de consulta o de histeroscopia.');
     if (!doctor) return setError('Elija para qué doctor es el documento.');
     if (paginas.length === 0) return setError('Agregue al menos una foto, página o PDF.');
     if (!titulo.trim()) return setError('Escriba un título (por ejemplo, "Sonografía").');
@@ -167,6 +178,7 @@ export default function PantallaAgregar() {
         doctorNombre: doctor.nombre,
         // Solo fotos = "imagen"; escaneos o PDF = "documento"
         tipo: paginas.every((p) => p.origen === 'foto') ? 'imagen' : 'documento',
+        motivo,
         titulo,
         fechaEstudio: fechaIso,
         descripcion,
@@ -190,13 +202,39 @@ export default function PantallaAgregar() {
     }
   };
 
+  const doctorElegido = doctores.find((d) => d.id === doctorId);
+  // Para la vista previa del nombre: la fecha del estudio si ya está completa y es válida
+  let fechaParaNombre: string | null = null;
+  try {
+    fechaParaNombre = aFechaIso(fecha);
+  } catch {
+    // incompleta: se usa la de hoy
+  }
+
   return (
     <>
       <Stack.Screen options={{ title: paciente ? paciente.nombre : 'Agregar documento' }} />
       <ScrollView style={estilos.pantalla} contentContainerStyle={estilos.contenido} keyboardShouldPersistTaps="handled">
-        {doctores.length > 1 && (
+        <View>
+          <Text style={estilos.etiqueta}>¿Es de consulta o de histeroscopia?</Text>
+          <View style={estilos.fila}>
+            {MOTIVOS.map((m) => (
+              <Pressable
+                key={m}
+                onPress={() => setMotivo(m)}
+                style={[estilos.tarjeta, { flex: 1, padding: 12, alignItems: 'center' }, motivo === m && s.elegido]}
+              >
+                <Text style={[estilos.texto, motivo === m && { color: colores.primario, fontWeight: '600' }]}>
+                  {etiquetaMotivo(m)}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        {doctores.length > 0 && (
           <View>
-            <Text style={estilos.etiqueta}>¿Para qué doctor?</Text>
+            <Text style={estilos.etiqueta}>{doctores.length > 1 ? '¿Para qué doctor?' : 'Doctor'}</Text>
             <View style={{ gap: 6 }}>
               {doctores.map((d) => (
                 <Pressable
@@ -290,6 +328,13 @@ export default function PantallaAgregar() {
             placeholder="Ej.: Laboratorio Amadita, traído por la paciente"
           />
         </View>
+
+        {motivo && doctorElegido && paciente && (
+          <Text style={estilos.textoSuave}>
+            Nombre del archivo:{' '}
+            {nombreDocumento({ motivo, doctor: doctorElegido.nombre, paciente: paciente.nombre, fecha: fechaParaNombre })}
+          </Text>
+        )}
 
         {error && <Text style={estilos.error}>{error}</Text>}
         <Boton titulo="Subir" onPress={subir} cargando={subiendo} deshabilitado={procesando} />

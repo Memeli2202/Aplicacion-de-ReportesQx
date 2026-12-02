@@ -26,4 +26,9 @@ public class SesionSupabase {
     public boolean esAdmin() {
         return "admin".equals(rol);
     }
+
+    /** Secretaria: en el escritorio solo ve los expedientes y genera PDF (VentanaSecretaria). */
+    public boolean esSecretaria() {
+        return "secretaria".equals(rol);
+    }
 }

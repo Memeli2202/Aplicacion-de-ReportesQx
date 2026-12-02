@@ -37,7 +37,7 @@ import java.util.Optional;
 public class VersionChecker {
 
     //bump this by hand whenever you tag and publish a new release
-    public static final String CURRENT_VERSION = "1.2.11";
+    public static final String CURRENT_VERSION = "1.2.12";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 

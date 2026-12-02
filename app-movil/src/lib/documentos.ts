@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { BUCKET_DOCUMENTOS } from '@/config';
+import type { Motivo } from './nombreArchivo';
 
 export type TipoDocumentoPaciente = 'imagen' | 'documento';
 
@@ -8,6 +9,10 @@ export interface ResumenDocumento {
   pacienteId: string;
   pacienteNombre: string;
   doctorId: string;
+  /** '' si no se pudo leer (permisos) */
+  doctorNombre: string;
+  /** null en documentos subidos antes de la versión 0.3.0 */
+  motivo: Motivo | null;
   tipo: TipoDocumentoPaciente;
   titulo: string;
   fechaEstudio: string | null; // 'YYYY-MM-DD'
@@ -18,8 +23,8 @@ export interface ResumenDocumento {
 }
 
 const COLUMNAS =
-  'id, paciente_id, doctor_id, tipo, titulo, fecha_estudio, descripcion, subido_por, created_at, ' +
-  'pacientes(nombre), documento_archivos(count)';
+  'id, paciente_id, doctor_id, motivo, tipo, titulo, fecha_estudio, descripcion, subido_por, created_at, ' +
+  'pacientes(nombre), doctor:doctor_id(nombre), documento_archivos(count)';
 
 function leer(fila: Record<string, any>): ResumenDocumento {
   return {
@@ -27,6 +32,8 @@ function leer(fila: Record<string, any>): ResumenDocumento {
     pacienteId: fila.paciente_id,
     pacienteNombre: fila.pacientes?.nombre ?? '',
     doctorId: fila.doctor_id,
+    doctorNombre: fila.doctor?.nombre ?? '',
+    motivo: fila.motivo === 'consulta' || fila.motivo === 'histeroscopia' ? fila.motivo : null,
     tipo: fila.tipo,
     titulo: fila.titulo,
     fechaEstudio: fila.fecha_estudio,
@@ -48,6 +55,34 @@ export async function documentosDelPaciente(pacienteId: string): Promise<Resumen
   return (data ?? []).map(leer);
 }
 
+/** Un documento, o null si no existe o este usuario no puede verlo. */
+export async function obtenerDocumento(id: string): Promise<ResumenDocumento | null> {
+  const { data, error } = await supabase.from('documentos_paciente').select(COLUMNAS).eq('id', id).maybeSingle();
+  if (error) throw error;
+  return data ? leer(data) : null;
+}
+
+export interface ArchivoDocumento {
+  orden: number;
+  ruta: string; // storage_path
+  tipoMime: string; // image/jpeg, image/png o application/pdf
+}
+
+/** Las páginas o archivos de un documento, en orden. */
+export async function archivosDelDocumento(documentoId: string): Promise<ArchivoDocumento[]> {
+  const { data, error } = await supabase
+    .from('documento_archivos')
+    .select('orden, storage_path, tipo_mime')
+    .eq('documento_id', documentoId)
+    .order('orden');
+  if (error) throw error;
+  return (data ?? []).map((f) => ({
+    orden: f.orden as number,
+    ruta: f.storage_path as string,
+    tipoMime: f.tipo_mime as string,
+  }));
+}
+
 /** Lo que este usuario subió desde las 00:00 de hoy (hora del teléfono). */
 export async function subidosHoy(userId: string): Promise<ResumenDocumento[]> {
   const inicio = new Date();
@@ -63,23 +98,18 @@ export async function subidosHoy(userId: string): Promise<ResumenDocumento[]> {
 }
 
 /** ¿Quien lo subió todavía puede borrarlo? (24 horas, igual que las políticas) */
-export function sePuedeBorrar(doc: ResumenDocumento, userId: string): boolean {
-  return doc.subidoPor === userId && Date.now() - new Date(doc.creadoEn).getTime() < 24 * 60 * 60 * 1000;
-}
-
-/** Borra un documento: primero sus archivos de Storage y luego la fila. */
+/**
+ * Borra un documento: primero la fila (así deja de verse en todos lados y
+ * se sabe si hay permiso) y después sus archivos de Storage, igual que el
+ * escritorio.
+ */
 export async function borrarDocumento(id: string): Promise<void> {
   const { data: archivos, error: errorLista } = await supabase
     .from('documento_archivos')
     .select('storage_path')
     .eq('documento_id', id);
   if (errorLista) throw errorLista;
-
   const rutas = (archivos ?? []).map((a) => a.storage_path as string);
-  if (rutas.length > 0) {
-    const { error } = await supabase.storage.from(BUCKET_DOCUMENTOS).remove(rutas);
-    if (error) throw error;
-  }
 
   const { error, count } = await supabase
     .from('documentos_paciente')
@@ -87,7 +117,14 @@ export async function borrarDocumento(id: string): Promise<void> {
     .eq('id', id);
   if (error) throw error;
   if (count === 0) {
-    throw new Error('Ya no se puede borrar (pasaron más de 24 horas o no es suyo).');
+    throw new Error('No tiene permiso para borrar este documento, o ya fue borrado.');
+  }
+
+  if (rutas.length > 0) {
+    // Si falla, el documento ya no existe; solo quedarían archivos sueltos
+    // (la consulta de huérfanos de add_secretarias.sql los encuentra).
+    const { error: errorArchivos } = await supabase.storage.from(BUCKET_DOCUMENTOS).remove(rutas);
+    if (errorArchivos) console.warn('No se pudieron borrar los archivos', errorArchivos);
   }
 }
 

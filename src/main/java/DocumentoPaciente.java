@@ -31,6 +31,7 @@ public final class DocumentoPaciente {
     public final String pacienteId;
     public final String doctorId;          //para quién se subió
     public final String tipo;              //"imagen" (fotos) o "documento" (escaneos / PDF)
+    public final String motivo;            //"consulta", "histeroscopia" o null (documentos viejos)
     public final String titulo;
     public final LocalDate fechaEstudio;   //null si no se indicó
     public final String descripcion;
@@ -42,7 +43,14 @@ public final class DocumentoPaciente {
     public DocumentoPaciente(String id, String pacienteId, String doctorId, String tipo, String titulo,
                              LocalDate fechaEstudio, String descripcion, String subidoPor,
                              OffsetDateTime revisadoEn, OffsetDateTime creadoEn, List<Archivo> archivos) {
+        this(id, pacienteId, doctorId, tipo, null, titulo, fechaEstudio, descripcion, subidoPor, revisadoEn, creadoEn, archivos);
+    }
+
+    public DocumentoPaciente(String id, String pacienteId, String doctorId, String tipo, String motivo, String titulo,
+                             LocalDate fechaEstudio, String descripcion, String subidoPor,
+                             OffsetDateTime revisadoEn, OffsetDateTime creadoEn, List<Archivo> archivos) {
         this.id = id;
+        this.motivo = NombreArchivo.CONSULTA.equals(motivo) || NombreArchivo.HISTEROSCOPIA.equals(motivo) ? motivo : null;
         this.pacienteId = pacienteId;
         this.doctorId = doctorId;
         this.tipo = tipo;

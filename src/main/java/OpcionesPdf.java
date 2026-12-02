@@ -9,17 +9,28 @@ import java.util.List;
  * Antes de generar el PDF del expediente: qué documentos incluir (todos
  * marcados), si incluir la lista de reportes y, para un admin, con qué
  * membrete imprimir. Un doctor siempre imprime con el suyo.
+ *
+ * Una secretaria no tiene membrete propio: elige el de uno de sus doctores
+ * (ya viene elegido el doctor de la mayoría de los documentos). No ve la
+ * opción de reportes, porque no tiene acceso a ellos.
  */
 public class OpcionesPdf {
 
     public final List<DocumentoPaciente> documentos;
     public final boolean incluirReportes;
     public final String doctorMarca;
+    /** Nombre del doctor del membrete, para el nombre del archivo (null = buscarlo por doctorMarca). */
+    public final String doctorMarcaNombre;
+    /** "consulta" o "histeroscopia": primera parte del nombre del archivo. */
+    public final String motivo;
 
-    private OpcionesPdf(List<DocumentoPaciente> documentos, boolean incluirReportes, String doctorMarca) {
+    private OpcionesPdf(List<DocumentoPaciente> documentos, boolean incluirReportes, String doctorMarca,
+                        String doctorMarcaNombre, String motivo) {
         this.documentos = documentos;
         this.incluirReportes = incluirReportes;
         this.doctorMarca = doctorMarca;
+        this.doctorMarcaNombre = doctorMarcaNombre;
+        this.motivo = motivo;
     }
 
     /** Devuelve null si canceló. */
@@ -60,12 +71,52 @@ public class OpcionesPdf {
         panel.add(scroll, BorderLayout.CENTER);
 
         JPanel abajo = new JPanel(new GridLayout(0, 1, 0, 6));
+
+        //consulta o histeroscopia: va al nombre del archivo. Viene elegido el de la
+        //mayoría de los documentos (los viejos no tienen motivo).
+        JComboBox<String> comboMotivo = new JComboBox<>(new String[]{"Consulta", "Histeroscopia"});
+        comboMotivo.setSelectedIndex(NombreArchivo.HISTEROSCOPIA.equals(motivoPrincipal(docs)) ? 1 : 0);
+        JPanel filaMotivo = new JPanel(new BorderLayout(8, 0));
+        filaMotivo.add(new JLabel("¿Consulta o histeroscopia?"), BorderLayout.WEST);
+        filaMotivo.add(comboMotivo, BorderLayout.CENTER);
+        abajo.add(filaMotivo);
         JCheckBox reportes = new JCheckBox("Incluir la lista de reportes quirúrgicos", hayReportes);
         reportes.setEnabled(hayReportes);
-        abajo.add(reportes);
+        if (!sesion.esSecretaria()) {
+            abajo.add(reportes);
+        }
+
+        //el doctor de la mayoría de los documentos: el membrete por defecto de la secretaria
+        String doctorPrincipal = doctorPrincipal(docs);
 
         JComboBox<Object> combo = null;
-        if (sesion.esAdmin()) {
+        if (sesion.esSecretaria()) {
+            combo = new JComboBox<>();
+            final JComboBox<Object> c = combo;
+            new SwingWorker<List<ActivosAppClient.OpcionMarca>, Void>() {
+                @Override
+                protected List<ActivosAppClient.OpcionMarca> doInBackground() throws Exception {
+                    //con secretaria_escritorio.sql, RLS le deja ver solo las marcas de sus doctores
+                    return ActivosAppClient.listarMarcas(sesion);
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        for (ActivosAppClient.OpcionMarca o : get()) {
+                            c.addItem(o);
+                            if (o.doctorId.equals(doctorPrincipal)) c.setSelectedItem(o);
+                        }
+                    } catch (Exception ignored) {
+                        //sin la lista: se usa el doctor de los documentos (ver abajo)
+                    }
+                }
+            }.execute();
+            JPanel fila = new JPanel(new BorderLayout(8, 0));
+            fila.add(new JLabel("Membrete del doctor:"), BorderLayout.WEST);
+            fila.add(combo, BorderLayout.CENTER);
+            abajo.add(fila);
+        } else if (sesion.esAdmin()) {
             combo = new JComboBox<>();
             combo.addItem("Mi membrete");
             final JComboBox<Object> c = combo;
@@ -101,9 +152,42 @@ public class OpcionesPdf {
             if (marcas.get(i).isSelected()) elegidos.add(docs.get(i));
         }
         String doctor = sesion.userId;
+        String doctorNombre = sesion.esSecretaria() ? null : sesion.nombre;
+        if (sesion.esSecretaria()) {
+            //si la lista no cargó o ningún doctor tiene membrete configurado, el del
+            //doctor de los documentos (sale con su nombre, sin imágenes)
+            doctor = doctorPrincipal;
+        }
         if (combo != null && combo.getSelectedItem() instanceof ActivosAppClient.OpcionMarca opcion) {
             doctor = opcion.doctorId;
+            doctorNombre = opcion.nombre;
         }
-        return new OpcionesPdf(elegidos, reportes.isSelected(), doctor);
+        String motivo = comboMotivo.getSelectedIndex() == 1 ? NombreArchivo.HISTEROSCOPIA : NombreArchivo.CONSULTA;
+        return new OpcionesPdf(elegidos, reportes.isSelected() && !sesion.esSecretaria(), doctor, doctorNombre, motivo);
+    }
+
+    /** El motivo que más se repite en los documentos (null si ninguno tiene). */
+    private static String motivoPrincipal(List<DocumentoPaciente> docs) {
+        long histeroscopias = docs.stream().filter(d -> NombreArchivo.HISTEROSCOPIA.equals(d.motivo)).count();
+        long consultas = docs.stream().filter(d -> NombreArchivo.CONSULTA.equals(d.motivo)).count();
+        if (histeroscopias == 0 && consultas == 0) return null;
+        return histeroscopias > consultas ? NombreArchivo.HISTEROSCOPIA : NombreArchivo.CONSULTA;
+    }
+
+    /** El doctor para quien se subieron más documentos (null si no hay documentos). */
+    private static String doctorPrincipal(List<DocumentoPaciente> docs) {
+        java.util.Map<String, Integer> cuenta = new java.util.LinkedHashMap<>();
+        for (DocumentoPaciente d : docs) {
+            if (d.doctorId != null) cuenta.merge(d.doctorId, 1, Integer::sum);
+        }
+        String mejor = null;
+        int max = 0;
+        for (var e : cuenta.entrySet()) {
+            if (e.getValue() > max) {
+                mejor = e.getKey();
+                max = e.getValue();
+            }
+        }
+        return mejor;
     }
 }

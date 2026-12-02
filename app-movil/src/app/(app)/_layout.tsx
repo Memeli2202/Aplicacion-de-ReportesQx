@@ -42,6 +42,8 @@ export default function LayoutApp() {
         <Stack.Screen name="index" options={{ title: 'Pacientes' }} />
         <Stack.Screen name="nuevo-paciente" options={{ title: 'Nuevo paciente' }} />
         <Stack.Screen name="paciente/[id]" options={{ title: 'Paciente' }} />
+        <Stack.Screen name="editar-paciente/[id]" options={{ title: 'Doctor y seguro' }} />
+        <Stack.Screen name="documento/[id]" options={{ title: 'Documento' }} />
         <Stack.Screen name="agregar/[pacienteId]" options={{ title: 'Agregar documento' }} />
         <Stack.Screen name="exportar/[pacienteId]" options={{ title: 'Exportar PDF' }} />
         <Stack.Screen name="subidos" options={{ title: 'Subidos hoy' }} />

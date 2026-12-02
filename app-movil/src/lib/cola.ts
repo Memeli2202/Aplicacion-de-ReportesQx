@@ -3,6 +3,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { supabase, mensajeDeError } from './supabase';
 import { borrarSinError, prepararImagen } from './imagenes';
 import type { TipoDocumentoPaciente } from './documentos';
+import { nombreDocumento, paraStorage, type Motivo } from './nombreArchivo';
 import { BUCKET_DOCUMENTOS } from '@/config';
 
 /**
@@ -18,7 +19,8 @@ import { BUCKET_DOCUMENTOS } from '@/config';
  */
 
 export interface ArchivoPendiente {
-  nombre: string; // '1.jpg', '2.jpg'… o '1.pdf'
+  /** 'consulta_Dra-Ana-Perez_Maria-Lopez_30-11-2026_1.jpg'… (antes de 0.3.0: '1.jpg') */
+  nombre: string;
   tipoMime: 'image/jpeg' | 'application/pdf';
   bytes: number;
   subido: boolean;
@@ -31,6 +33,8 @@ export interface Pendiente {
   doctorId: string;
   doctorNombre: string;
   tipo: TipoDocumentoPaciente;
+  /** Falta en lo que quedó en la cola antes de la versión 0.3.0 */
+  motivo?: Motivo | null;
   titulo: string;
   fechaEstudio: string | null; // 'YYYY-MM-DD'
   descripcion: string;
@@ -45,6 +49,7 @@ export interface Borrador {
   doctorId: string;
   doctorNombre: string;
   tipo: TipoDocumentoPaciente;
+  motivo: Motivo;
   titulo: string;
   fechaEstudio: string | null;
   descripcion: string;
@@ -81,10 +86,14 @@ export function encolar(b: Borrador): Pendiente {
   const carpeta = carpetaDe(id);
   carpeta.create({ intermediates: true, idempotent: true });
 
+  // motivo_doctor_paciente_fecha; con varias páginas se les agrega _1, _2…
+  const base = paraStorage(
+    nombreDocumento({ motivo: b.motivo, doctor: b.doctorNombre, paciente: b.pacienteNombre, fecha: b.fechaEstudio }),
+  );
   const archivos: ArchivoPendiente[] = [];
   b.paginas.forEach((pagina, i) => {
     const extension = pagina.tipoMime === 'application/pdf' ? 'pdf' : 'jpg';
-    const nombre = `${i + 1}.${extension}`;
+    const nombre = b.paginas.length === 1 ? `${base}.${extension}` : `${base}_${i + 1}.${extension}`;
     const origen = new File(pagina.uri);
     if (origen.size > LIMITE_BYTES) {
       carpeta.delete();
@@ -101,6 +110,7 @@ export function encolar(b: Borrador): Pendiente {
     doctorId: b.doctorId,
     doctorNombre: b.doctorNombre,
     tipo: b.tipo,
+    motivo: b.motivo,
     titulo: b.titulo.trim(),
     fechaEstudio: b.fechaEstudio,
     descripcion: b.descripcion.trim(),
@@ -161,6 +171,7 @@ export async function subirPendiente(p: Pendiente): Promise<boolean> {
       p_paciente_id: p.pacienteId,
       p_doctor_id: p.doctorId,
       p_tipo: p.tipo,
+      p_motivo: p.motivo ?? null,
       p_titulo: p.titulo,
       p_fecha_estudio: p.fechaEstudio,
       p_descripcion: p.descripcion,
