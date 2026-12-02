@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -37,7 +38,7 @@ import java.util.Optional;
 public class VersionChecker {
 
     //bump this by hand whenever you tag and publish a new release
-    public static final String CURRENT_VERSION = "1.2.12";
+    public static final String CURRENT_VERSION = "1.2.13";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -310,7 +311,18 @@ public class VersionChecker {
         }
 
         Path script = Files.createTempFile("actualizar_", ".bat");
+        Path oculto = Files.createTempFile("actualizar_", ".vbs");
+        Path aviso = Files.createTempFile("actualizando_", ".ps1");
+        //UTF-8 with BOM so Windows PowerShell reads the accents in the message correctly
+        Files.writeString(aviso, "\uFEFF" + scriptAvisoWindows(lanzador, pid), StandardCharsets.UTF_8);
+
         String contenido = "@echo off\r\n"
+                //read this script as UTF-8, so paths with accents (e.g. C:\Users\José) work
+                + "chcp 65001 >nul\r\n"
+                //"Actualizando..." window; it closes by itself once the new version is open.
+                ///b keeps it in this hidden console, so no extra console window appears
+                + "start \"\" /b powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \""
+                + aviso.toAbsolutePath() + "\"\r\n"
                 //wait until this app has really exited, so its files can be replaced
                 + ":esperar\r\n"
                 + "tasklist /FI \"PID eq " + pid + "\" 2>nul | find \"" + pid + "\" >nul\r\n"
@@ -321,12 +333,70 @@ public class VersionChecker {
                 + instalar
                 + "start \"\" \"" + lanzador.toAbsolutePath() + "\"\r\n"
                 + "del \"" + instalador.toAbsolutePath() + "\" >nul 2>&1\r\n"
+                + "del \"" + oculto.toAbsolutePath() + "\" >nul 2>&1\r\n"
                 + "(goto) 2>nul & del \"%~f0\"\r\n";
-        Files.writeString(script, contenido);
+        Files.writeString(script, contenido, StandardCharsets.UTF_8);
+
+        //Run the script with NO console window. "start script.bat" keeps a cmd window open
+        //after the script ends, and launching cmd from this (window-less) app pops one up.
+        //wscript is a windowed program, and Run(..., 0) starts cmd hidden.
+        String lineaCmd = "cmd.exe /c \"\"" + script.toAbsolutePath() + "\"\"";
+        String vbs = "CreateObject(\"WScript.Shell\").Run \"" + lineaCmd.replace("\"", "\"\"") + "\", 0, False\r\n";
+        //UTF-16 with BOM is the one encoding Windows Script Host reads correctly for any path
+        Files.writeString(oculto, "\uFEFF" + vbs, StandardCharsets.UTF_16LE);
 
         registrar("Instalando actualizacion en Windows con " + instalador.getFileName() + ", reabriendo " + lanzador);
-        new ProcessBuilder("cmd", "/c", "start", "", "/min", script.toAbsolutePath().toString()).start();
+        try {
+            new ProcessBuilder("wscript.exe", "//B", "//Nologo", oculto.toAbsolutePath().toString()).start();
+        } catch (IOException sinWscript) {
+            //Windows Script Host disabled (some managed PCs): fall back to a minimized
+            //window that closes by itself when the script finishes
+            registrar("wscript no disponible (" + sinWscript + "), se usa cmd minimizado");
+            new ProcessBuilder("cmd", "/c", "start", "", "/min", "cmd", "/c", script.toAbsolutePath().toString()).start();
+        }
         System.exit(0);
+    }
+
+    /**
+     * Small PowerShell window shown while the update installs, so the doctor sees that
+     * something is happening. It closes itself as soon as the new version has a window
+     * open (or after 3 minutes, in case something went wrong), then deletes itself.
+     */
+    private static String scriptAvisoWindows(Path lanzador, long pidAnterior) {
+        String ruta = lanzador.toAbsolutePath().toString().replace("'", "''");
+        return String.join("\r\n",
+                "Add-Type -AssemblyName System.Windows.Forms",
+                "Add-Type -AssemblyName System.Drawing",
+                "[System.Windows.Forms.Application]::EnableVisualStyles()",
+                "$f = New-Object System.Windows.Forms.Form",
+                "$f.Text = 'Doctor Helper'",
+                "$f.FormBorderStyle = 'FixedDialog'",
+                "$f.ControlBox = $false",
+                "$f.ShowInTaskbar = $true",
+                "$f.StartPosition = 'CenterScreen'",
+                "$f.ClientSize = New-Object System.Drawing.Size(380, 115)",
+                "$l = New-Object System.Windows.Forms.Label",
+                "$l.Text = \"Actualizando Doctor Helper...`r`nLa aplicación se abrirá sola en unos segundos.\"",
+                "$l.Font = New-Object System.Drawing.Font('Segoe UI', 10)",
+                "$l.SetBounds(20, 15, 340, 45)",
+                "$b = New-Object System.Windows.Forms.ProgressBar",
+                "$b.Style = 'Marquee'",
+                "$b.MarqueeAnimationSpeed = 30",
+                "$b.SetBounds(20, 72, 340, 18)",
+                "$f.Controls.AddRange(@($l, $b))",
+                "$ruta = '" + ruta + "'",
+                "$inicio = Get-Date",
+                "$t = New-Object System.Windows.Forms.Timer",
+                "$t.Interval = 1000",
+                "$t.Add_Tick({",
+                "  $nueva = Get-Process -ErrorAction SilentlyContinue | Where-Object {",
+                "    $_.Id -ne " + pidAnterior + " -and $_.MainWindowHandle -ne 0 -and $_.Path -eq $ruta }",
+                "  if ($nueva -or ((Get-Date) - $inicio).TotalMinutes -gt 3) { $t.Stop(); $f.Close() }",
+                "})",
+                "$t.Start()",
+                "[void]$f.ShowDialog()",
+                "Remove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue",
+                "");
     }
 
     private static void aplicarActualizacionMac(Path dmg, Path lanzador) throws IOException {
@@ -354,6 +424,8 @@ public class VersionChecker {
         String contenido = "#!/bin/bash\n"
                 + "exec >>\"" + log + "\" 2>&1\n"
                 + "echo \"$(date) - instalando actualizacion\"\n"
+                //let the doctor know the app is coming back by itself
+                + "osascript -e 'display notification \"La aplicación se abrirá sola en unos segundos.\" with title \"Actualizando Doctor Helper...\"'\n"
                 //wait until this app has really exited
                 + "while kill -0 " + pid + " 2>/dev/null; do sleep 0.5; done\n"
                 + "MONTAJE=$(mktemp -d /tmp/doctorhelper_update.XXXXXX)\n"
